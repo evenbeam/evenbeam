@@ -1,6 +1,9 @@
+import json
 import time
+from pathlib import Path
 
 import pytest
+from evenbeam_sdk.stats.proportions import WilsonScore
 from gate_setup import AGENT, GateStudio
 from test_assets import Jsonl
 
@@ -12,8 +15,6 @@ SETTINGS = AGENT + "/gate-settings"
 @pytest.fixture
 def gates(tmp_path):
     with GateStudio.open(tmp_path) as setup:
-        # The agent type is "extraction"; its suite in these tests is "tickets".
-        setup.admin.put(SETTINGS, json={"suite": "tickets"})
         yield setup
 
 
@@ -43,7 +44,46 @@ class TestGateSettings:
         assert view["suite_rates"] == {"json_valid": 0.9, "match": 0.6}
         assert view["suite_p95_max_s"] == 5
         assert view["required_fields"] == ["text", "label"]
-        assert view["dataset"] == "tickets.jsonl"
+        assert view["dataset"].startswith("tickets@1")
+        assert (view["dataset_rows"], view["min_rows"]) == (75, 73)
+        assert (view["dataset_samples"], view["counts_lines"]) == (75, False)
+        assert view["strictest"] == 0.9
+
+    @pytest.mark.parametrize(("limit", "rows"), [(0.7, 30), (0.9, 35), (0.95, 73)])
+    def test_least_samples_is_the_first_number_that_can_pass(self, gates, limit, rows):
+        """One question fewer: not even all right answers reach the limit."""
+        suite = gates.studio.suites.load("tickets")
+        suite = suite.model_copy(
+            update={
+                "checks": suite.checks.model_copy(
+                    update={"latency": None, "vs_baseline": None}
+                )
+            }
+        )
+        rates = GateSettings(rates={"json_valid": limit})
+        least = SuiteStore.resolve(suite, rates, None).least_samples()
+
+        assert least == rows
+        assert WilsonScore.interval(rows, rows).lower >= limit
+        if rows > 30:
+            assert WilsonScore.interval(rows - 1, rows - 1).lower < limit
+
+    def test_a_review_gate_counts_the_marked_lines(self, gates):
+        rows = [
+            {"code": "a = 1", "security_lines": lines} for lines in ("1", "", "1,3")
+        ]
+        content = "\n".join(json.dumps(row) for row in rows).encode()
+        asset = self.upload(gates, content)
+        body = {"suite": "code", "dataset_version_id": asset["latest"]["id"]}
+        suites = Path(__file__).parents[1] / "suites"
+        gates.studio.suites._suites.joinpath("code.yaml").write_text(
+            (suites / "code.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
+        view = gates.users["lead"].put(SETTINGS, json=body).json()
+
+        assert (view["dataset_rows"], view["dataset_samples"]) == (3, 3)
+        assert (view["counts_lines"], view["min_rows"]) == (True, 30)
 
     @pytest.mark.parametrize(
         ("body", "message"),
@@ -94,7 +134,7 @@ class TestGateSettings:
         number = gates.version("good")
         first = gates.admin.post(f"{AGENT}/versions/{number}/gates", json={}).json()
         self.wait(gates, first["id"])
-        asset = self.upload(gates, Jsonl.tickets(35))
+        asset = self.upload(gates, Jsonl.tickets(73))
 
         view = (
             gates.users["lead"]
@@ -116,7 +156,7 @@ class TestGateSettings:
         run = gates.admin.get(f"/api/v1/runs/{second['run_id']}").json()
         dataset = next(node for node in run["nodes"] if node["node_id"] == "dataset")
         assert dataset["status"] == "succeeded"
-        assert len(dataset["outputs"]["dataset"]["items"]) == 35
+        assert len(dataset["outputs"]["dataset"]["items"]) == 73
 
     @staticmethod
     def version_id(gates, asset: dict) -> int:

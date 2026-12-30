@@ -54,7 +54,7 @@ class PdfInspector:
         streams = self.STREAM.findall(content)
         if len(streams) > self.MAX_STREAMS:
             raise UnsafeFileError(
-                f"the PDF has {len(streams)} streams; the limit is {self.MAX_STREAMS}"
+                f"the PDF has {len(streams)} streams. The limit is {self.MAX_STREAMS}"
             )
         inflated_total = 0
         for stream in streams:
@@ -72,7 +72,7 @@ class PdfInspector:
             ) > self.MAX_RATIO * len(stream):
                 raise UnsafeFileError(
                     f"a stream of the PDF inflates {len(inflated) // len(stream)} "
-                    f"times; the limit is {self.MAX_RATIO}"
+                    f"times. The limit is {self.MAX_RATIO}"
                 )
             self.names(inflated)
 
@@ -82,7 +82,7 @@ class PdfInspector:
             name = self.ESCAPE.sub(self.unescape, match.group(1))
             if name in self.ACTIVE:
                 raise UnsafeFileError(
-                    f"the PDF has {self.ACTIVE[name]} (/{name.decode('latin-1')}); "
+                    f"the PDF has {self.ACTIVE[name]} (/{name.decode('latin-1')}). "
                     "studio-core does not store a PDF with active content"
                 )
 

@@ -76,11 +76,13 @@ class AssetRoutes:
         file: Annotated[UploadFile, File()],
         description: Annotated[str, Form(max_length=2000)] = "",
         suite: Annotated[str | None, Form()] = None,
+        fields: Annotated[list[str] | None, Form(max_length=50)] = None,
         project: str | None = None,
     ) -> AssetDetail:
-        """Upload a JSONL dataset or a PDF/TXT corpus as version 1 into
+        """Upload a JSONL dataset or a PDF/DOCX/TXT corpus as version 1 into
         ``?project=`` (default: the user's personal project). With ``suite``,
-        every row must have the fields of that suite."""
+        every row must have the fields of that suite. ``fields`` names them
+        directly, for the questions of one agent."""
         principal = await self._auth.principal(request)
         content = await UploadReader.read(file)
         return await self._service.create(
@@ -92,6 +94,7 @@ class AssetRoutes:
             content,
             suite,
             project,
+            fields,
         )
 
     async def get_asset(self, asset_id: int, request: Request) -> AssetDetail:

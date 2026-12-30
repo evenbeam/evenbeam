@@ -102,6 +102,8 @@ class ImportDetail(ImportRecord):
     paths: list[str]
     samples: list[TraceRecord]
     skipped_records: list[SkippedRecord]
+    # Kind -> records that seem to have it: e-mail, card number and others.
+    personal_data: dict[str, int] = {}
 
 
 class ImportMapped(ImportRecord):

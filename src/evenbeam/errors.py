@@ -97,7 +97,7 @@ class TooManyAttemptsError(StudioError):
 
     def __init__(self, retry_after_s: int) -> None:
         super().__init__(
-            f"too many sign-in attempts; try again in {retry_after_s} s",
+            f"too many sign-in attempts. Try again in {retry_after_s} s",
             headers={"Retry-After": str(retry_after_s)},
         )
 

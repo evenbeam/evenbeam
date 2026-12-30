@@ -32,6 +32,7 @@ class NightlyStudio:
         self.gates = gates
         self.suite_file = folder / "suites" / "extraction.yaml"
         shutil.copy(folder / "suites" / "tickets.yaml", self.suite_file)
+        gates.settings(suite="extraction")
         self.number = gates.version("good")
         assert gates.gate(self.number, suite="extraction")["verdict"] == "PASS"
         assert gates.promote(self.number) == 200

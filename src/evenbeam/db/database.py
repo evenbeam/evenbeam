@@ -19,12 +19,25 @@ class Database:
     # is too short when runs write in the background on a busy machine.
     SQLITE_BUSY_S: ClassVar[float] = 30.0
 
+    # The API and the workers share the 100 connections of PostgreSQL. A
+    # connection that a restart of the database closed is replaced.
+    POOL: ClassVar[dict[str, Any]] = {
+        "pool_size": 10,
+        "max_overflow": 20,
+        "pool_pre_ping": True,
+    }
+
     def __init__(self, url: str, box: Box | None = None) -> None:
         """``box`` encrypts the sealed columns; without it they are plain."""
         self.url = url
         sqlite = url.startswith("sqlite")
         self.engine: AsyncEngine = create_async_engine(
-            url, connect_args={"timeout": self.SQLITE_BUSY_S} if sqlite else {}
+            url,
+            **(
+                {"connect_args": {"timeout": self.SQLITE_BUSY_S}}
+                if sqlite
+                else self.POOL
+            ),
         )
         Seal.attach(self.engine.sync_engine.dialect, box)
         if sqlite:

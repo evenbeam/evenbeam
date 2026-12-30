@@ -137,7 +137,7 @@ class FindingsScorerNode(Node):
     def lines(row: Prediction) -> set[int]:
         if row.expected is None:
             raise ValueError(
-                f"item '{row.item_id}' has no expected lines; set expected_field on the dataset"
+                f"item '{row.item_id}' has no expected lines. Set expected_field on the dataset"
             )
         try:
             return {
@@ -147,7 +147,7 @@ class FindingsScorerNode(Node):
             }
         except ValueError:
             raise ValueError(
-                f"item '{row.item_id}': expected lines must be numbers, e.g. \"4,9\"; "
+                f"item '{row.item_id}': expected lines must be numbers, e.g. \"4,9\". "
                 f"got {row.expected!r}"
             ) from None
 

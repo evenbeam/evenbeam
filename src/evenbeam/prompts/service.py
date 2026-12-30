@@ -21,9 +21,10 @@ from evenbeam.db.tables import (
     PromptVersionRow,
     UserRow,
 )
-from evenbeam.errors import ConflictError, InvalidInputError, NotFoundError
-from evenbeam.nodes.sources import PromptTemplateNode
+from evenbeam.errors import ConflictError, NotFoundError
 from evenbeam.projects import ProjectScope
+from evenbeam.prompt_text import PromptText as TemplateText
+from evenbeam.save_order import SaveOrder
 
 from .diff import TextDiff
 from .models import (
@@ -102,7 +103,7 @@ class PromptStore:
         self.variables(body.template)
         async with self._database.session() as session, session.begin():
             project = await self._scope.require(
-                session, principal, project_slug, "asset.write"
+                session, principal, project_slug, "prompt.write"
             )
             prompt = PromptRow(
                 project_id=project.id,
@@ -133,6 +134,10 @@ class PromptStore:
         content_hash = self.content_hash(body.system, body.template)
         async with self._database.session() as session, session.begin():
             prompt, _ = await self._open(session, principal, prompt_id, write=True)
+            # Two people who save at the same moment get two numbers.
+            await session.execute(
+                select(PromptRow.id).where(PromptRow.id == prompt_id).with_for_update()
+            )
             existing = await session.scalar(
                 select(PromptVersionRow).where(
                     PromptVersionRow.prompt_id == prompt.id,
@@ -161,10 +166,7 @@ class PromptStore:
 
     @staticmethod
     def variables(template: str) -> list[str]:
-        try:
-            return PromptTemplateNode.variables(template)
-        except ValueError as error:
-            raise InvalidInputError(f"the template is not valid: {error}") from None
+        return TemplateText(template).fields()
 
     async def _add_version(
         self,
@@ -181,6 +183,7 @@ class PromptStore:
             )
             or 0
         ) + 1
+        SaveOrder.check(number - 1, body.known_version)
         row = PromptVersionRow(
             prompt_id=prompt.id,
             number=number,
@@ -301,7 +304,7 @@ class PromptStore:
                 session,
                 principal,
                 project,
-                "asset.write" if write else "asset.read",
+                "prompt.write" if write else "asset.read",
                 write,
             )
         except NotFoundError:

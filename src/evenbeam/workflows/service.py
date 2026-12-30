@@ -20,6 +20,7 @@ from evenbeam.db.tables import (
 from evenbeam.engine import Workflow, WorkflowFile
 from evenbeam.errors import ConflictError, NotFoundError
 from evenbeam.projects import ProjectScope
+from evenbeam.save_order import SaveOrder
 
 from .models import (
     WorkflowCreate,
@@ -139,6 +140,12 @@ class WorkflowStore:
         content_hash = self.content_hash(body.workflow)
         async with self._database.session() as session, session.begin():
             workflow, _ = await self._open(session, principal, workflow_id, write=True)
+            # Two people who save at the same moment get two numbers.
+            await session.execute(
+                select(WorkflowRow.id)
+                .where(WorkflowRow.id == workflow_id)
+                .with_for_update()
+            )
             existing = await session.scalar(
                 select(WorkflowVersionRow).where(
                     WorkflowVersionRow.workflow_id == workflow.id,
@@ -180,6 +187,7 @@ class WorkflowStore:
             )
             or 0
         ) + 1
+        SaveOrder.check(number - 1, body.known_version)
         row = WorkflowVersionRow(
             workflow_id=workflow.id,
             number=number,

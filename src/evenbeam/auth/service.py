@@ -71,6 +71,7 @@ class AuthService:
                     self._passwords.hash(user.password) if user.password else None
                 ),
                 is_admin=user.is_admin,
+                is_auditor=user.is_auditor,
                 is_active=True,
                 created_at=datetime.now(UTC),
             )
@@ -84,7 +85,7 @@ class AuthService:
                 actor_id,
                 "user.create",
                 f"user:{user.username}",
-                detail={"is_admin": user.is_admin},
+                detail={"is_admin": user.is_admin, "is_auditor": user.is_auditor},
             )
             return self._user_record(row)
 
@@ -126,7 +127,7 @@ class AuthService:
                 grant = await self._start_session(session, user, password, address)
         if grant is None:
             raise UnauthenticatedError("wrong username or password")
-        self._throttle.succeeded(username)
+        self._throttle.succeeded(address, username)
         return grant
 
     async def _start_session(
@@ -177,7 +178,7 @@ class AuthService:
         async with self._database.session() as session:
             row = await session.get(SessionRow, Tokens.digest(token))
             if row is None or self._expired(row.expires_at):
-                raise UnauthenticatedError("session expired; sign in again")
+                raise UnauthenticatedError("session expired. Sign in again")
             user = await session.get(UserRow, row.user_id)
             if user is None or not user.is_active:
                 raise UnauthenticatedError()
@@ -188,6 +189,10 @@ class AuthService:
     async def create_api_key(
         self, principal: Principal, request: ApiKeyCreate
     ) -> ApiKeyCreated:
+        if principal.via == "api_key":
+            raise ForbiddenError(
+                "an API key cannot make another key. Sign in to make one"
+            )
         key, prefix = Tokens.new_api_key()
         now = datetime.now(UTC)
         expires = (
@@ -323,15 +328,52 @@ class AuthService:
             .join(ProjectRow, ProjectRow.id == ProjectMemberRow.project_id)
             .where(ProjectMemberRow.user_id == user.id)
         )
+        roles = {slug: Role(role) for slug, role in memberships}
+        # A lead has every project of the team, without a role in each one.
+        led = await session.scalars(
+            select(ProjectRow.slug)
+            .join(TeamRow, TeamRow.id == ProjectRow.team_id)
+            .where(
+                TeamRow.slug.in_(
+                    [
+                        slug
+                        for slug, role in roles.items()
+                        if role == Role.LEAD or user.is_admin
+                    ]
+                )
+            )
+        )
+        admins = (
+            []
+            if roles
+            else await session.scalars(
+                select(UserRow.username)
+                .where(UserRow.is_admin.is_(True), UserRow.is_active.is_(True))
+                .order_by(UserRow.username)
+            )
+        )
+        own_projects = list(
+            await session.scalars(
+                select(ProjectRow.slug)
+                .where(ProjectRow.owner_user_id == user.id)
+                .order_by(ProjectRow.id)
+            )
+        )
         return Principal(
             user_id=user.id,
             username=user.username,
             display_name=user.display_name,
+            personal_project=own_projects[0] if own_projects else None,
+            own_projects=own_projects,
+            admins=list(admins),
             is_admin=user.is_admin,
-            roles={slug: Role(role) for slug, role in memberships},
-            project_roles={slug: ProjectRole(role) for slug, role in project_roles},
+            is_auditor=user.is_auditor,
+            roles=roles,
+            project_roles={slug: ProjectRole(role) for slug, role in project_roles}
+            | dict.fromkeys(led, ProjectRole.LEAD),
             via=via,
             csrf_token=csrf_token,
+            tour_seen=user.tour_seen_at is not None,
         )
 
     @staticmethod
@@ -347,6 +389,7 @@ class AuthService:
             username=row.username,
             display_name=row.display_name,
             is_admin=row.is_admin,
+            is_auditor=row.is_auditor,
             is_active=row.is_active,
         )
 

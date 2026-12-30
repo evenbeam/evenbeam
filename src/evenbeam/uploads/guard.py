@@ -31,12 +31,12 @@ class UploadGuard:
         kind = self._sniffer.binary_kind(content)
         if kind is not None:
             raise UnsafeFileError(
-                f"the file is {kind}, not a {media_type.value} file; "
+                f"the file is {kind}, not a {media_type.value} file. "
                 "studio-core does not store archives, programs or pickles"
             )
         if media_type is MediaType.PDF:
             self._pdf.check(content)
         elif media_type in self.TEXT and b"\x00" in content:
             raise UnsafeFileError(
-                f"the file has binary data (NUL bytes); a {media_type.value} file is text"
+                f"the file has binary data (NUL bytes). A {media_type.value} file is text"
             )

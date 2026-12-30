@@ -22,6 +22,9 @@ class RunQueue(RunFinisher):
     that project its oldest run. So a project that queues 40 gates does not
     keep the other projects waiting. 0 means no limit.
 
+    Gates and short runs count apart: the last place is never for a gate, and
+    the gates of a project do not hold its tries.
+
     A new run, the end of a run and the reaper call ``dispatch``. Two
     processes can dispatch at the same time; ``RunStore.claim`` gives each
     run to one of them only.
@@ -49,7 +52,8 @@ class RunQueue(RunFinisher):
         while True:
             queued = await self._store.queue()
             running = await self._store.running_per_project()
-            run = self.next(queued, running)
+            gates = await self._store.running_per_project(gates_only=True)
+            run = self.next(queued, running, gates)
             if run is None:
                 return started
             if await self._store.claim(run.run_id):
@@ -57,21 +61,35 @@ class RunQueue(RunFinisher):
                 started.append(run.run_id)
 
     def next(
-        self, queued: list[QueuedRunRow], running: dict[int, int]
+        self,
+        queued: list[QueuedRunRow],
+        running: dict[int, int],
+        gates: dict[int, int] | None = None,
     ) -> QueuedRunRow | None:
-        """The run to start now; None when no run fits the limits."""
-        if self._max_running and sum(running.values()) >= self._max_running:
+        """The run to start now; None when no run fits the limits.
+        ``gates``: how many of the running runs are gates."""
+        gates = gates or {}
+        total = sum(running.values())
+        if self._max_running and total >= self._max_running:
             return None
-        fits = [
-            run
-            for run in queued
-            if not self._max_per_project
-            or running.get(run.project_id, 0) < self._max_per_project
-        ]
+        fits = [run for run in queued if self._fits(run, running, gates)]
         if not fits:
             return None
         # ``queued`` is oldest first, and min() keeps the first of equals.
         return min(fits, key=lambda run: running.get(run.project_id, 0))
+
+    def _fits(
+        self, run: QueuedRunRow, running: dict[int, int], gates: dict[int, int]
+    ) -> bool:
+        project_gates = gates.get(run.project_id, 0)
+        if run.is_gate:
+            # One place stays free of gates, so a try never waits for them.
+            if self._max_running > 1 and sum(gates.values()) >= self._max_running - 1:
+                return False
+            count = project_gates
+        else:
+            count = running.get(run.project_id, 0) - project_gates
+        return not self._max_per_project or count < self._max_per_project
 
     @staticmethod
     def order(

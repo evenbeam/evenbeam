@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.agents import AgentType, RegistryService, Stage
+from evenbeam.assets.own_data import OwnData
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
 from evenbeam.db.tables import (
@@ -18,7 +19,7 @@ from evenbeam.db.tables import (
     RevalidationNightRow,
     RevalidationRow,
 )
-from evenbeam.gates import GateService
+from evenbeam.gates import GateRunRecord, GateService
 from evenbeam.projects import ProjectScope
 
 from .models import FailedVersion, FleetEntry, FleetFilter, FleetPage
@@ -60,12 +61,51 @@ class FleetService:
                 .where(ProjectRow.id.in_(ids), AgentRow.archived_at.is_(None))
                 .order_by(ProjectRow.slug, AgentRow.slug)
             )
+            found = rows.tuples().all()
+            teams = await ProjectScope.teams_of(session, [row for row, _ in found])
+            readable = [
+                (row, agent)
+                for row, agent in found
+                if self._scope.allows(principal, row, teams[row.id], "agent.read")
+            ]
+            versions = await self._versions(
+                session, [agent.id for _, agent in readable]
+            )
+            shown = [v.id for group in versions.values() for v in self._shown(group)]
+            shown += [group[0].id for group in versions.values()]
+            gates = await self._gates.latest_of(session, shown)
             entries: list[FleetEntry] = []
-            for row, agent in rows.tuples():
-                team = await ProjectScope.team_of(session, row)
-                if self._scope.allows(principal, row, team, "agent.read"):
-                    entries.extend(await self._agent_entries(session, row, team, agent))
+            for row, agent in readable:
+                if agent.id in versions:
+                    entries += await self._agent_entries(
+                        session, row, teams[row.id], agent, versions[agent.id], gates
+                    )
             return entries
+
+    @staticmethod
+    async def _versions(
+        session: AsyncSession, agent_ids: list[int]
+    ) -> dict[int, list[AgentVersionRow]]:
+        """The versions of each agent that has one, newest first."""
+        rows = await session.scalars(
+            select(AgentVersionRow)
+            .where(AgentVersionRow.agent_id.in_(agent_ids))
+            .order_by(AgentVersionRow.number.desc())
+        )
+        found: dict[int, list[AgentVersionRow]] = {}
+        for row in rows:
+            found.setdefault(row.agent_id, []).append(row)
+        return found
+
+    @classmethod
+    def _shown(cls, versions: list[AgentVersionRow]) -> list[AgentVersionRow]:
+        """A candidate that is older than the live version waits for nobody."""
+        live = max(
+            (v.number for v in versions if v.stage == Stage.PRODUCTION.value), default=0
+        )
+        return [
+            v for v in versions if Stage(v.stage) in cls.SHOWN and v.number >= live
+        ] or versions[:1]
 
     async def page(
         self,
@@ -86,33 +126,29 @@ class FleetService:
         project: ProjectRow,
         team: str | None,
         agent: AgentRow,
+        versions: list[AgentVersionRow],
+        gates: dict[int, GateRunRecord],
     ) -> list[FleetEntry]:
-        versions = list(
-            await session.scalars(
-                select(AgentVersionRow)
-                .where(AgentVersionRow.agent_id == agent.id)
-                .order_by(AgentVersionRow.number.desc())
-            )
-        )
-        shown = [v for v in versions if Stage(v.stage) in self.SHOWN] or versions[:1]
+        shown = self._shown(versions)
         shown.sort(key=lambda v: (self.ORDER[Stage(v.stage)], -v.number))
-        entries = [await self._entry(session, project, team, agent, v) for v in shown]
-        if entries:
-            entries[0].failed_newest = await self._failed(
-                session, project, agent, versions[0]
-            )
+        entries = [
+            await self._entry(session, project, team, agent, v, gates.get(v.id))
+            for v in shown
+        ]
+        entries[0].failed_newest = self._failed(
+            project, agent, versions[0], gates.get(versions[0].id)
+        )
         return entries
 
-    async def _failed(
-        self,
-        session: AsyncSession,
+    @staticmethod
+    def _failed(
         project: ProjectRow,
         agent: AgentRow,
         newest: AgentVersionRow,
+        gate: GateRunRecord | None,
     ) -> FailedVersion | None:
         if Stage(newest.stage) is not Stage.DEV:
             return None
-        gate = await self._gates.latest(session, newest.id)
         if gate is None or gate.verdict != "FAIL":
             return None
         return FailedVersion(
@@ -129,6 +165,7 @@ class FleetService:
         team: str | None,
         agent: AgentRow,
         version: AgentVersionRow,
+        gate: GateRunRecord | None,
     ) -> FleetEntry:
         entry = FleetEntry(
             ref=RegistryService.ref(project.slug, agent.slug, version.number),
@@ -139,7 +176,7 @@ class FleetService:
             number=version.number,
             stage=Stage(version.stage),
             model=str(version.spec.get("model", "")),
-            gate=await self._gates.latest(session, version.id),
+            gate=gate,
         )
         if entry.stage is Stage.PRODUCTION:
             await self._proof(session, version.id, entry)
@@ -155,6 +192,7 @@ class FleetService:
                 .where(
                     GateRunRow.agent_version_id == version_id,
                     GateRunRow.verdict.is_not(None),
+                    OwnData.of_gate(),
                 )
                 .order_by(GateRunRow.created_at.desc(), GateRunRow.id.desc())
                 .limit(50)

@@ -12,7 +12,7 @@ from .payloads import Comparison, GateVerdict, Latency, Rate, Scores
 
 
 class ComparePairedConfig(NodeConfig):
-    alpha: float = Field(default=0.05, gt=0.0, lt=0.5)
+    alpha: float = Field(default=0.025, gt=0.0, lt=0.5)
     # The candidate may be at most this much worse than the baseline.
     margin: float = Field(default=0.05, ge=0.0, lt=1.0)
     min_n: int = Field(default=30, ge=1)
@@ -79,7 +79,7 @@ class ComparePairedNode(Node):
         if baseline.passed.keys() != candidate.passed.keys():
             raise ValueError(
                 f"metric '{baseline.name}': baseline and candidate scored "
-                "different items; a paired test needs the same items"
+                "different items. A paired test needs the same items"
             )
         return sorted(baseline.passed)
 

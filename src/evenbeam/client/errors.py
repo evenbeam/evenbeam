@@ -10,6 +10,11 @@ class StreamFailedError(RuntimeError):
         self.model = model
 
 
+class NotAskedError(RuntimeError):
+    """The model did not get the question: a full quota, a rate limit, a
+    refused key or a lost connection. It says nothing about the model."""
+
+
 class LabCallError(RuntimeError):
     """A lab did not answer, or answered with an error status."""
 

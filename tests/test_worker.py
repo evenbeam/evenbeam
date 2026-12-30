@@ -185,6 +185,21 @@ class RunAges:
                 )
             )
 
+    async def lose(self, run_id: str, times: int) -> None:
+        """The run is with a worker that is gone, for the last time."""
+        async with self._studio.database.session() as session, session.begin():
+            await session.execute(
+                update(RunRow)
+                .where(RunRow.id == run_id)
+                .values(
+                    status=RunStatus.RUNNING.value,
+                    launched_at=datetime.now(UTC) - timedelta(days=2),
+                    created_at=datetime.now(UTC) - timedelta(days=2),
+                    heartbeat_at=datetime.now(UTC) - timedelta(minutes=10),
+                    lost=times,
+                )
+            )
+
 
 class TestReaper:
     SILENT = timedelta(minutes=3)
@@ -214,7 +229,13 @@ class TestReaper:
             waiting = self.prepare(gates, launch=False)
             portal.call(ages.set, waiting, None, timedelta(days=2))
 
-            closed = portal.call(gates.studio.runner.reap, self.SILENT, self.WAITING)
+            reap = gates.studio.runner.reap
+            assert portal.call(reap, self.SILENT, self.WAITING) == 0
+            again = gates.admin.get(f"/api/v1/runs/{lost}").json()
+            assert again["status"] == "queued"  # another worker may take it
+            for run_id in (lost, forgotten):
+                portal.call(ages.lose, run_id, gates.studio.runner.MOST_LOST)
+            closed = portal.call(reap, self.SILENT, self.WAITING)
             status = {
                 run_id: gates.admin.get(f"/api/v1/runs/{run_id}").json()["status"]
                 for run_id in (lost, alive, queued, forgotten, waiting)
@@ -241,7 +262,7 @@ class TestReaper:
             ).json()
             run_id = gate_row["run_id"]
             ages = RunAges(gates.studio)
-            portal.call(ages.set, run_id, timedelta(minutes=10), timedelta(minutes=20))
+            portal.call(ages.lose, run_id, gates.studio.runner.MOST_LOST)
             assert portal.call(gates.studio.runner.reap, self.SILENT, self.WAITING) == 1
 
             # A slow worker ends the same run after the reaper closed it.
@@ -251,7 +272,7 @@ class TestReaper:
             run = gates.admin.get(f"/api/v1/runs/{run_id}").json()
         assert gate["verdict"] == "ERROR"
         assert run["status"] == "failed"
-        assert run["error"] == "worker lost: no heartbeat"
+        assert run["error"] == "the worker stopped during this run, again and again"
 
     def test_a_running_run_writes_heartbeats(self, tmp_path):
         with GateStudio.open(tmp_path) as gates:
@@ -267,4 +288,4 @@ class TestReaper:
 
     def test_reaper_is_scheduled(self):
         assert "studio.reap_runs" in worker_app.tasks
-        assert worker_app.conf.beat_schedule["reap-runs"]["schedule"] == 300.0
+        assert worker_app.conf.beat_schedule["reap-runs"]["schedule"] == 60.0

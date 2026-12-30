@@ -87,7 +87,7 @@ class LabSetNode(Node):
         failed = [row for row in rows if row.error is not None]
         if rows and len(failed) == len(rows):
             raise RuntimeError(
-                f"all {len(rows)} requests failed; first: {failed[0].error}"
+                f"all {len(rows)} requests failed. First: {failed[0].error}"
             )
         return {
             "predictions": Predictions(
@@ -204,7 +204,7 @@ class MemoryChatSetNode(LabSetNode):
         type="memory_chat_set",
         title="Memory chat (dataset)",
         category="labs",
-        description="Memory lab: one conversation per item; the last answer, as"
+        description="Memory lab: one conversation per item. The last answer, as"
         " predictions.",
         inputs=LabSetNode.IN,
         outputs=LabSetNode.OUT,
@@ -327,8 +327,7 @@ class MemoryConsistencyCheckNode(MeasureNode):
         type="memory_consistency_check",
         title="Memory consistency (check)",
         category="check",
-        description="Memory lab: does the model still know what the user said"
-        " earlier.",
+        description="Memory lab: does the model still know what the user said earlier.",
         inputs=[Port(name="model", type=PortType.MODEL)],
         outputs=MeasureNode.OUT,
         timeout_s=3600,

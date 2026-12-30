@@ -113,11 +113,11 @@ class TestMessages:
         number = gates.version("good")
         gates.gate(number)
         gates.promote(number)
-        gates.admin.put(f"{AGENT}/gate-settings", json={"suite": "tickets"})
+        gates.settings()
         self.texts(gates)
         gates.outside.requests.clear()
         gates.admin.portal.call(gates.studio.messages.morning)
-        assert self.texts(gates) == ["Good morning.\nSupport: 1 live; all checked"]
+        assert self.texts(gates) == ["Good morning.\nSupport: 1 live, all checked"]
 
         gates.admin.portal.call(self.make_old, gates)
         entry = gates.admin.get("/api/v1/fleet").json()[0]

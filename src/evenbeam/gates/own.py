@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from evenbeam.assets.own_data import OwnData
 from evenbeam.audit import AuditLog
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
@@ -102,6 +103,7 @@ class OwnSuiteService:
                     GateRunRow.suite.startswith(f"{base}@")
                     | GateRunRow.suite.startswith(f"{name}@"),
                     GateRunRow.summary.is_not(None),
+                    OwnData.of_gate(),
                 )
                 .order_by(GateRunRow.created_at.desc(), GateRunRow.id.desc())
                 .limit(200)
@@ -135,7 +137,7 @@ class OwnSuiteService:
                 " triage-strict"
             )
         if name in self._library.files.names():
-            raise ConflictError(f"'{name}' is a built-in gate; choose another name")
+            raise ConflictError(f"'{name}' is a built-in gate. Choose another name")
         async with self._database.session() as session, session.begin():
             owner = await self._scope.require(session, principal, project, self.WRITE)
             await self._check_service(session, owner.id, body.suite)
@@ -165,8 +167,8 @@ class OwnSuiteService:
         if self.tell is not None:
             self.tell(
                 project_id,
-                f"{principal.username} proposes the gate {name} in {record.project};"
-                " a lead can publish it.",
+                f"{principal.username} proposes the gate {name} in {record.project}."
+                " A lead can publish it.",
                 f"/suites/{name}",
             )
         return record
@@ -204,6 +206,7 @@ class OwnSuiteService:
             )
             self._require(row, OwnSuiteState.DRAFT, OwnSuiteState.PROPOSED)
             suite = Suite.model_validate(row.draft)
+            self._check_tests_something(suite)
             await self._check_service(session, owner.id, suite)
             number = 1 + (
                 await session.scalar(
@@ -224,6 +227,19 @@ class OwnSuiteService:
             )
             row.state = OwnSuiteState.PUBLISHED.value
             return await self._changed(session, principal, owner, row, "publish")
+
+    @staticmethod
+    def _check_tests_something(suite: Suite) -> None:
+        """A gate that no answer can fail would let every version go live."""
+        if not suite.rate_limits():
+            raise InvalidInputError(
+                "the gate has no check of the answers. Turn on at least one"
+            )
+        if open_checks := suite.open_checks():
+            raise InvalidInputError(
+                f"the limit of {', '.join(open_checks)} is 0, so every agent passes."
+                " Give it a higher limit"
+            )
 
     async def remove(self, principal: Principal, project: str, name: str) -> None:
         """Archive a gate that no agent uses. Its versions stay."""

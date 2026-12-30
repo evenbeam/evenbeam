@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.agents import RegistryService, Stage
+from evenbeam.assets.own_data import OwnData
 from evenbeam.audit import AuditLog
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
@@ -43,6 +44,7 @@ from .models import (
     TeamChannel,
     TeamChannelSave,
 )
+from .texts import MessageTexts
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +63,7 @@ class MessageService(RunFinisher):
         box: SecretBox,
         fleet: FleetService,
         public_url: Callable[[], Awaitable[str]],
+        language: Callable[[], Awaitable[str]],
     ) -> None:
         self._database = database
         self._policy = policy
@@ -69,6 +72,7 @@ class MessageService(RunFinisher):
         self._box = box
         self._fleet = fleet
         self._public_url = public_url
+        self._language = language
         self._sending: set[asyncio.Task[None]] = set()
 
     # ---------------------------------------------------------- settings
@@ -144,20 +148,24 @@ class MessageService(RunFinisher):
         async with self._database.session() as session:
             team = await RegistryService.find_team(session, slug)
             row = await self._team_row(session, team.id)
-        await self._test(row, f"Evenbeam: test message for team {team.name}")
+        await self._test(row, "Evenbeam: test message for team {name}", team.name)
         return await self.team(principal, slug)
 
     async def test_project(self, principal: Principal, slug: str) -> ProjectChannel:
         async with self._database.session() as session:
             project = await self._scope.require(session, principal, slug, self.WRITE)
             row = await self._project_row(session, project.id)
-        await self._test(row, f"Evenbeam: test message for project {project.name}")
+        await self._test(row, "Evenbeam: test message for project {name}", project.name)
         return await self.project(principal, slug)
 
-    async def _test(self, row: MessageChannelRow | None, text: str) -> None:
+    async def _test(self, row: MessageChannelRow | None, text: str, name: str) -> None:
         if row is None or not row.url:
             raise ConflictError("there is no address yet")
-        await self._send(row.id, text)
+        texts = await self._texts()
+        await self._send(row.id, texts.say(text, name=name))
+
+    async def _texts(self) -> MessageTexts:
+        return MessageTexts(await self._language())
 
     # ------------------------------------------------------------ events
 
@@ -184,15 +192,21 @@ class MessageService(RunFinisher):
                 select(func.count()).where(
                     GateRunRow.agent_version_id == version.id,
                     GateRunRow.verdict == "PASS",
+                    OwnData.of_gate(),
                 )
             )
         ref = RegistryService.ref(project.slug, agent.slug, version.number)
+        texts = await self._texts()
         nightly = gate.trigger == GateTrigger.NIGHTLY.value
         if version.stage == Stage.PRODUCTION.value and nightly:
             if gate.verdict not in ("PASS", "STOPPED"):
                 await self.tell(
                     project.id,
-                    f"{ref} is live and its nightly gate says {gate.verdict}.",
+                    texts.say(
+                        "{ref} is live and its nightly gate says {verdict}.",
+                        ref=ref,
+                        verdict=gate.verdict,
+                    ),
                     f"/gates/{gate.id}",
                 )
         # Only the first PASS: a second gate does not ask again.
@@ -203,7 +217,10 @@ class MessageService(RunFinisher):
         ):
             await self.tell(
                 project.id,
-                f"{ref} passed its gate and waits for a lead to put it live.",
+                texts.say(
+                    "{ref} passed its gate and waits for a lead to put it live.",
+                    ref=ref,
+                ),
                 f"/gates/{gate.id}",
             )
 
@@ -232,6 +249,7 @@ class MessageService(RunFinisher):
                 .where(
                     GateRunRow.agent_version_id == version.id,
                     GateRunRow.verdict.is_not(None),
+                    OwnData.of_gate(),
                 )
                 .order_by(GateRunRow.created_at.desc(), GateRunRow.id.desc())
                 .limit(1)
@@ -240,15 +258,20 @@ class MessageService(RunFinisher):
                 return
         self.tell_later(
             project_id,
-            f"{ref} passed its gate and waits for a lead to put it live ({by}).",
+            (await self._texts()).say(
+                "{ref} passed its gate and waits for a lead to put it live ({by}).",
+                ref=ref,
+                by=by,
+            ),
             f"/gates/{gate.id}",
         )
 
     async def not_checked(self, project_id: int, version: str, reason: str) -> None:
         """The nightly check could not start the gate of a live version."""
-        await self.tell(
-            project_id, f"{version} is live and was not checked: {reason}", "/inbox"
+        text = (await self._texts()).say(
+            "{ref} is live and was not checked: {reason}", ref=version, reason=reason
         )
+        await self.tell(project_id, text, "/inbox")
 
     # -------------------------------------------------------------- send
 
@@ -282,7 +305,8 @@ class MessageService(RunFinisher):
         entries: dict[str, list[FleetEntry]] = {}
         for entry in await self._fleet.fleet(Principal.system()):
             entries.setdefault(entry.project, []).append(entry)
-        texts: dict[int, list[str]] = {}
+        texts = await self._texts()
+        lines_of: dict[int, list[str]] = {}
         async with self._database.session() as session:
             projects = await session.scalars(
                 select(ProjectRow)
@@ -290,17 +314,19 @@ class MessageService(RunFinisher):
                 .order_by(ProjectRow.name)
             )
             for project in projects.all():
-                line = self._line(project.name, entries.get(project.slug, []))
+                line = self._line(texts, project.name, entries.get(project.slug, []))
                 for row in await self._targets(session, project.id):
                     if row.morning:
-                        texts.setdefault(row.id, []).append(line)
+                        lines_of.setdefault(row.id, []).append(line)
         sent = 0
-        for row_id, lines in texts.items():
-            sent += await self._send(row_id, "\n".join(["Good morning.", *lines]))
+        for row_id, lines in lines_of.items():
+            sent += await self._send(
+                row_id, "\n".join([texts.say("Good morning."), *lines])
+            )
         return sent
 
     @staticmethod
-    def _line(name: str, entries: list[FleetEntry]) -> str:
+    def _line(texts: MessageTexts, name: str, entries: list[FleetEntry]) -> str:
         live = [e for e in entries if e.stage is Stage.PRODUCTION]
         failing = [e.agent for e in live if e.failing]
         late = [e.agent for e in live if e.not_checked]
@@ -309,16 +335,18 @@ class MessageService(RunFinisher):
             for e in entries
             if e.stage is Stage.CANDIDATE and e.gate and e.gate.verdict == "PASS"
         ]
-        parts = [f"{len(live)} live"]
+        parts = [texts.say("{n} live", n=len(live))]
         if failing:
-            parts.append(f"FAILS: {', '.join(failing)}")
+            parts.append(texts.say("FAILS: {names}", names=", ".join(failing)))
         if late:
-            parts.append(f"not checked: {', '.join(late)}")
+            parts.append(texts.say("not checked: {names}", names=", ".join(late)))
         if waiting:
-            parts.append(f"waits for approval: {', '.join(waiting)}")
+            parts.append(
+                texts.say("waits for approval: {names}", names=", ".join(waiting))
+            )
         if live and not failing and not late:
-            parts.append("all checked")
-        return f"{name}: {'; '.join(parts)}"
+            parts.append(texts.say("all checked"))
+        return f"{name}: {', '.join(parts)}"
 
     async def _send(self, row_id: int, text: str) -> bool:
         async with self._database.session() as session:

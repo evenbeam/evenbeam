@@ -51,7 +51,7 @@ class CatalogRoutes:
         self,
         request: Request,
         path: str = Query(description="Path under the datasets directory"),
-        limit: int = Query(default=20, ge=1, le=50),
+        limit: int = Query(default=20, ge=1, le=100),
     ) -> DatasetSample:
         """The first rows of one dataset."""
         await self._auth.principal(request)

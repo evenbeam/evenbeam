@@ -1,5 +1,7 @@
 """When the nightly check runs, and how many runs execute at a time."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -20,6 +22,8 @@ class OperationSettings(BaseModel):
     morning_hour_utc: int = Field(default=6, ge=0, le=23)
     # The address of this app for the links in messages; empty: no links.
     public_url: str = Field(default="", max_length=300, pattern=r"^(https?://\S+)?$")
+    # The language of the messages to a channel.
+    message_language: Literal["en", "tr"] = "en"
 
 
 class OperationChange(OperationSettings):

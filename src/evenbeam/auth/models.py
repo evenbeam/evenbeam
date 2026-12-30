@@ -41,6 +41,8 @@ class Principal(BaseModel):
     username: str
     display_name: str
     is_admin: bool
+    # Reads every team project and the audit log.
+    is_auditor: bool = False
     # team slug -> role
     roles: dict[str, Role]
     # team project slug -> role in that project
@@ -51,6 +53,14 @@ class Principal(BaseModel):
     # "session" (browser cookie) or "api_key" (bearer)
     via: str
     csrf_token: str | None = None
+    # The slug of the user's own project.
+    personal_project: str | None = None
+    # Every project that the user owns without a team, the personal one too.
+    own_projects: list[str] = []
+    # Who can give access: the admins (for a user without a team).
+    admins: list[str] = []
+    # The tour of the menus opened already.
+    tour_seen: bool = True
 
     @classmethod
     def system(cls) -> "Principal":
@@ -84,6 +94,7 @@ class MeResponse(BaseModel):
     username: str
     display_name: str
     is_admin: bool
+    is_auditor: bool = False
     roles: dict[str, Role]
     # team slug -> permissions, so the UI hides what the user cannot do
     permissions: dict[str, list[str]]
@@ -91,14 +102,22 @@ class MeResponse(BaseModel):
     project_roles: dict[str, ProjectRole] = {}
     project_permissions: dict[str, list[str]] = {}
     admin_permissions: list[str]
+    personal_project: str | None = None
+    # The user may do everything in these projects.
+    own_projects: list[str] = []
+    # Usernames of the admins, for a user without a team: whom to ask.
+    admins: list[str] = []
+    # False: the UI shows the tour of the menus, one time.
+    tour_seen: bool = True
 
 
 class UserCreate(BaseModel):
-    username: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{1,63}$")
+    username: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$")
     display_name: str = Field(default="", max_length=200)
     # None: a service account that uses API keys only.
     password: str | None = Field(default=None, min_length=12, max_length=1024)
     is_admin: bool = False
+    is_auditor: bool = False
 
 
 class UserRecord(BaseModel):
@@ -106,6 +125,7 @@ class UserRecord(BaseModel):
     username: str
     display_name: str
     is_admin: bool
+    is_auditor: bool = False
     is_active: bool
 
 
@@ -114,6 +134,7 @@ class UserUpdate(BaseModel):
 
     is_active: bool | None = None
     is_admin: bool | None = None
+    is_auditor: bool | None = None
 
 
 class ProfileUpdate(BaseModel):

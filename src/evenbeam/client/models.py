@@ -15,6 +15,8 @@ class ChatReply(BaseModel):
     ttft_s: float | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    # The answer reached ``max_tokens``: its end is missing.
+    cut: bool = False
 
 
 class LabStatus(BaseModel):

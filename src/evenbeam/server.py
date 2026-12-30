@@ -14,13 +14,16 @@ from typing import Any
 
 from evenbeam_sdk.observability.instrumentation import instrument_app
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from evenbeam.auth import Authenticator
 from evenbeam.config.settings import StudioConfig
+from evenbeam.database_errors import DatabaseErrors
 from evenbeam.db import Migrator, Sealer
 from evenbeam.engine import NodeCatalog
 from evenbeam.errors import StudioError
@@ -38,6 +41,7 @@ from evenbeam.routes import (
     ImportRoutes,
     InviteRoutes,
     LabProxyRoutes,
+    LiveRoutes,
     MessageRoutes,
     NodeRoutes,
     NoteRoutes,
@@ -102,6 +106,9 @@ class StudioApp(StudioServices):
         app.add_middleware(BodyLimit)
         app.add_middleware(SafeHeaders)
         app.add_exception_handler(StudioError, self._studio_error)
+        app.add_exception_handler(RequestValidationError, DatabaseErrors.handle_input)
+        for error in (DBAPIError, PoolTimeoutError, ConnectionError):
+            app.add_exception_handler(error, DatabaseErrors.handle)
 
         for routes in (
             SystemRoutes(self.system, self.providers, self.authenticator),
@@ -145,6 +152,7 @@ class StudioApp(StudioServices):
             ProviderRoutes(self.providers, self.authenticator),
             OperationRoutes(self.operation, self.queue, self.authenticator),
             TrialRoutes(self.trials, self.authenticator),
+            LiveRoutes(self.live, self.flow_trials, self.authenticator),
             NoteRoutes(self.notes, self.authenticator),
             OwnSuiteRoutes(self.own_suites, self.check_services, self.authenticator),
             MessageRoutes(self.messages, self.authenticator),

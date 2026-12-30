@@ -25,6 +25,17 @@ class TestGatewayClient:
         models = asyncio.run(self.client(answer).models())
         assert models == ["fast", "llama3.2:3b", "qwen2.5:7b"]
 
+    def test_embedders_cannot_answer_a_question(self):
+        def answer(request: httpx.Request) -> httpx.Response:
+            models = [
+                {"name": "llama3.2:3b", "capabilities": ["completion", "tools"]},
+                {"name": "nomic-embed-text", "capabilities": ["embedding"]},
+                {"name": "groq-fast", "details": {"provider": "groq"}},
+            ]
+            return httpx.Response(200, json={"models": models})
+
+        assert asyncio.run(self.client(answer).embedders()) == {"nomic-embed-text"}
+
     def test_unreachable_gateway_gives_none(self):
         def refuse(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("refused", request=request)

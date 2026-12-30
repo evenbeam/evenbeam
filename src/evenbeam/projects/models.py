@@ -54,6 +54,8 @@ class ProjectRecord(BaseModel):
     member: bool = True
     # The user's role in a team project; None in a personal project.
     role: ProjectRole | None = None
+    # Without access: the leads who can give it.
+    ask: list[str] = []
 
 
 class ProjectMemberSet(BaseModel):

@@ -23,8 +23,8 @@ class WorkerJobs:
     parts and closes them at the end.
     """
 
-    # Six missed heartbeats (RunRunner.HEARTBEAT_S = 30 s): the worker is gone.
-    SILENT_FOR = timedelta(minutes=3)
+    # Three missed heartbeats (RunRunner.HEARTBEAT_S = 30 s): the worker is gone.
+    SILENT_FOR = timedelta(seconds=100)
     # A run that no worker started in a day will not start.
     WAITING_FOR = timedelta(hours=24)
 
@@ -69,6 +69,7 @@ class WorkerJobs:
             # up here: queued runs that fit the limits start.
             await services.queue.dispatch()
             await services.answers.prune()
+            await services.live.prune()
             await services.lab_power.apply()
         finally:
             await services.close()

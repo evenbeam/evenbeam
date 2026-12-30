@@ -5,9 +5,11 @@ from typing import Any
 
 from pydantic import Field
 
-from evenbeam.client.gateway import GatewayChatClient
+from evenbeam.client.errors import NotAskedError
 from evenbeam.client.models import ChatMessage
+from evenbeam.client.patient import ChatClient, PatientChat
 from evenbeam.engine import Node, NodeConfig, NodeSpec, Port, PortType, RunContext
+from evenbeam.prompt_text import PromptText
 
 from .payloads import (
     Dataset,
@@ -29,9 +31,10 @@ class GenerateConfig(NodeConfig):
 class GenerateNode(Node):
     """Runs every dataset item ``reruns`` times through one model and prompt.
 
-    A failed call is recorded in its row (error, no output) and the other
-    calls continue. The node fails only when every call fails, so an
-    unreachable model is not reported as an empty success.
+    An error of the model is recorded in its row (error, no output) and the
+    other calls continue. A question that the model did not get, because of a
+    full quota or a lost connection, is no wrong answer: the node fails and
+    the answers so far stay, so a later run asks only the rest.
     """
 
     spec = NodeSpec(
@@ -56,7 +59,7 @@ class GenerateNode(Node):
         prompt: PromptTemplate = inputs["prompt"]
         self._check_variables(dataset, prompt)
 
-        client: GatewayChatClient = self.resources["chat_client"]
+        client = PatientChat(self.resources["chat_client"])
         limit = asyncio.Semaphore(self.config.concurrency)
         wanted = [
             (item, rerun)
@@ -68,12 +71,14 @@ class GenerateNode(Node):
             self._answer(context, kept, client, limit, model, prompt, item, rerun)
             for item, rerun in wanted
         ]
-        rows = list(await asyncio.gather(*jobs))
+        done = await asyncio.gather(*jobs, return_exceptions=True)
+        rows = [row for row in done if isinstance(row, Prediction)]
+        self.check_all_asked(done, len(rows))
 
         failed = [row for row in rows if row.error is not None]
         if rows and len(failed) == len(rows):
             raise RuntimeError(
-                f"all {len(rows)} calls failed; first: {failed[0].error}"
+                f"all {len(rows)} calls failed. First: {failed[0].error}"
             )
         return {
             "predictions": Predictions(
@@ -89,7 +94,7 @@ class GenerateNode(Node):
         self,
         context: RunContext,
         kept: dict[tuple[str, int], dict[str, Any]],
-        client: GatewayChatClient,
+        client: ChatClient,
         limit: asyncio.Semaphore,
         model: ModelRef,
         prompt: PromptTemplate,
@@ -113,7 +118,7 @@ class GenerateNode(Node):
 
     async def _predict(
         self,
-        client: GatewayChatClient,
+        client: ChatClient,
         limit: asyncio.Semaphore,
         model: ModelRef,
         prompt: PromptTemplate,
@@ -121,7 +126,9 @@ class GenerateNode(Node):
         rerun: int,
     ) -> Prediction:
         messages = [
-            ChatMessage(role="user", content=prompt.template.format(**item.fields))
+            ChatMessage(
+                role="user", content=PromptText(prompt.template).fill(item.fields)
+            )
         ]
         if prompt.system:
             messages.insert(0, ChatMessage(role="system", content=prompt.system))
@@ -130,6 +137,8 @@ class GenerateNode(Node):
                 reply = await client.chat(
                     model.model, messages, model.temperature, model.max_tokens
                 )
+            except NotAskedError:
+                raise
             # One failed call is one failed row; the other calls continue.
             except Exception as error:  # noqa: BLE001
                 return Prediction(
@@ -149,7 +158,21 @@ class GenerateNode(Node):
             ttft_s=reply.ttft_s,
             prompt_tokens=reply.prompt_tokens,
             completion_tokens=reply.completion_tokens,
+            cut=reply.cut,
         )
+
+    @staticmethod
+    def check_all_asked(done: list[Prediction | BaseException], answered: int) -> None:
+        """Raises when the provider stopped before the last question."""
+        errors = [error for error in done if isinstance(error, BaseException)]
+        for error in errors:
+            if not isinstance(error, NotAskedError):
+                raise error
+        if errors:
+            raise NotAskedError(
+                f"{answered} of {len(done)} calls have an answer, then the provider"
+                f" stopped: {errors[0]}"
+            )
 
     @staticmethod
     def _check_variables(dataset: Dataset, prompt: PromptTemplate) -> None:

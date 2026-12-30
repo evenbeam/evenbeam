@@ -3,7 +3,7 @@
 # as the team's rules. bandit, pylint and an AST check run in each review.
 name: code
 version: "1"
-description: 50 Python snippets; 34 have security issues on known lines (36 lines), 16 are clean.
+description: 60 Python snippets; 39 have security issues on known lines (41 lines), 21 are clean.
 review: true
 dataset:
   path: suites/code.jsonl

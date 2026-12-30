@@ -5,6 +5,21 @@
 Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 
 ### Added
+- **Steps**: a version can have steps before its answer (`steps`): a document search or another model. A prompt uses the output of an earlier step with its name in braces. The hash of a version without steps does not change.
+- The dataset of an agent needs only the fields that its version reads: an agent that searches its documents needs no `context`. An upload can name the fields that every row must have (`fields`).
+- A gate sends each question through all steps (node `agent_flow`). The last answer decides. The summary has the errors, the time and the wrong answers of each step (`steps`). The dataset field `expected_source` tells if a search found the right document.
+- **Live address** (`POST /live/{project}/{agent}`): the live version answers. It uses the documents of its last PASS, so a new document version reaches users after a gate. `GET .../use` gives the answers, errors and time of today. No text is stored.
+- `POST /projects/{slug}/try-flow`: one question through a flow, with the output of each step.
+- Permission `agent.ask` (viewer and up): questions to the live address.
+- **Auditor**: a user right that reads every team, the audit log and the reports, and changes nothing. An admin gives it (`PATCH /users/{username}`).
+- The check `vs_first_live` compares a version with the first live version on the same questions. Many small losses, each inside the margin, do not add up without a sign.
+- A gate tells how many versions of the agent asked the same questions (`tries`).
+- A corpus can be a Word document (`.docx`). The studio stores its text.
+- A dataset can be a CSV file. A JSONL file can start with a byte order mark.
+- An import tells how many e-mail addresses, phone, card, identity and account numbers and secret keys the records have (`personal_data`).
+- `known_version` on a save: when somebody saved a newer version in the meantime, the answer is 409.
+- The language of the messages of a team channel (`message_language`).
+- A closed project names the people to ask (`ask`). A user without a team gets the names of the admins.
 - **Try models** (`POST /projects/{slug}/try`): one question to one model, with the time and the tokens. The answer is not stored.
 - Providers in the app: provider keys, provider models, the egress mode and the address of Ollama (`/admin/providers`, `/admin/ollama`). An admin enters a key; the gateway stores it encrypted and never shows it.
 - Check **judge**: another model reads each answer and says good or bad. Its opinion counts in the gate. `/agents/{agent}/judge` compares the judge with a person first.
@@ -24,20 +39,47 @@ Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 - `GET /audit` has the filters `actor`, `since` and `until`.
 - Edits: your display name (`PATCH /me`), the owner, contact and description of an agent (`PATCH /agents/{agent}`), the name of a team, the admin rights of a user, and descriptions (`PUT /descriptions`).
 - The nightly check can be off (`nightly_on`). An admin can still start one.
+- `GET /me` has `tour_seen`; `POST /me/tour-seen` stores that the tour of the menus opened. It opens one time for each new user.
+
+- The registry gives the prompt of a new version its number. The same text keeps its number, a new text gets the next one. A client can still send `prompt.version`.
+- A name for a version (`label`), for people only. It is not part of the content hash.
 
 ### Changed
+- **A question that the model could not answer is not a wrong answer.** A used quota, a rate limit or a lost connection stops the gate, and it can continue. Before, it could give FAIL to a good version.
+- **A version goes live only with a PASS of today**: the agent's own gate, its questions and documents of now and a comparison with the version that is live now.
+- A gate needs enough questions before it starts, 59 with a limit for the answer time and 73 with a comparison with the live version. The sample sets have 75 questions each, and 60 pieces of code.
+- The comparison with the live version uses a one-sided error level of 2.5%, like the rates (before: 5%).
+- The time check uses the upper confidence bound of the 95th percentile (order statistics). A rate above its limit with a wide interval is NOT_ENOUGH_DATA, not FAIL.
+- A copy of a question counts one time. Two different answers for one question are refused.
+- `contains` finds whole words and numbers. The comparison knows Turkish capital letters, `1.250` and `1250`, and `5.0` and `5`.
+- A new version is refused with a model that does not exist, a prompt that asks nothing, a parameter without an effect or `tools`. A JSON example in a prompt is plain text.
+- The gate of a RAG agent searches the documents of the agent.
+- A run that loses its worker waits for another worker and keeps its answers.
+- Short runs do not wait behind long gates.
+- Migrations 0018 to 0021.
+- The app does not list the gateway's fake model. `STUDIO_TEST_MODELS=1` lists it, for tests.
+- `min_rows` of the gate settings is the real number of questions that the strictest limit needs, for example 73 for a limit of 0.95. A code review gate counts the lines with an issue (`dataset_samples`, `counts_lines`).
+- The list of datasets names the agents that follow a dataset by its name.
+- **A gate asks only the agent's own questions.** Without a dataset of the project in the gate settings, a gate does not start (422). The sample file of a suite is not used. An earlier gate on sample questions stays in the history with `own_data: false`; it is not a result of the agent and a promotion does not accept its PASS. A live version stays live; the nightly check reports it as not checked until the agent has questions.
+- `GET {agent}/gate-settings` has `dataset_rows` and `min_rows`; `dataset` is null when the agent has no questions. `GET {agent}/datasets` has `min_rows`.
 - A live version without a check in the last 26 hours is `not_checked` in the fleet, with the time of its last PASS. Before, it looked the same as a failed one.
 - `STUDIO_MAX_RUNNING` and `STUDIO_MAX_RUNNING_PER_PROJECT` are first values. The settings in the app go before them.
 - A delete keeps the row. Own gates, check services and trace files go to the archive and can come back; a deleted note is hidden.
 - `CORS_ALLOWED_ORIGINS` is empty by default.
-- Migration 0016.
+- Migrations 0016 and 0017.
 
 ### Security
+- A project key cannot make a key with more rights than its own.
+- The provider limits of a project are also valid in the labs and for each model in a list.
+- The wait after wrong passwords is for one account and address together. It does not close a whole office.
 - **No admin sets the password of a user.** `PUT /users/{username}/password` is gone. `POST /users/{username}/password-link` makes a link that works one time, for 24 hours. The old password works until the user uses the link. The user sees each link in the profile and can cancel it. `POST /users/{username}/sign-out` ends the sessions of a user.
 - Encrypted in the database: display names, the reasons and details of the audit log, notes, errors, and the answers of runs and trace files. The key is a file outside the database. Rows of an earlier release are encrypted at the start. An earlier release cannot read them: make a backup before the update.
 - A request over 12 MB is refused before it is read. An answer of the API never runs as a page.
 
 ### Fixed
+- Two people who save or go live at the same moment: one gets 409. Before, it was a server error or two live versions.
+- The quota of a day counts requests at the same time and the model calls of the labs, and stops a gate that is at work.
+- A lost database connection gives 503 with `Retry-After`.
 - Labs that do not run no longer delay the calls to the gateway (`make up-lite`).
 
 

@@ -12,6 +12,7 @@ from .checks import (
     SchemaCheckNode,
 )
 from .decide import ComparePairedNode, GateNode
+from .flow import AgentFlowNode
 from .generate import GenerateNode
 from .judge import ModelJudgeNode, ServiceCheckNode
 from .lab_sets import (
@@ -42,6 +43,7 @@ class StudioCatalog:
         ModelRefNode,
         PromptTemplateNode,
         GenerateNode,
+        AgentFlowNode,
         SchemaCheckNode,
         MatchScorerNode,
         DeterminismCheckNode,

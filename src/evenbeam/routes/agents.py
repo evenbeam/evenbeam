@@ -16,9 +16,9 @@ from evenbeam.agents import (
     TeamCreate,
     TeamRecord,
     TeamUpdate,
+    VersionCreate,
     VersionCreated,
     VersionRecord,
-    VersionSpec,
 )
 from evenbeam.auth import Authenticator
 
@@ -134,7 +134,7 @@ class AgentRoutes:
     async def create_version(
         self,
         agent: str,
-        body: VersionSpec,
+        body: VersionCreate,
         request: Request,
         response: Response,
         project: str | None = None,
@@ -144,7 +144,9 @@ class AgentRoutes:
             await self._auth.principal(request),
             await self._address.slug(request, project),
             agent,
-            body,
+            body.spec(),
+            body.label,
+            body.known_version,
         )
         if not created.created:
             response.status_code = 200

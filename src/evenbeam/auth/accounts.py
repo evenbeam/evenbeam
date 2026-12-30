@@ -74,6 +74,22 @@ class AccountService:
                 )
             return UserRecord.model_validate(user, from_attributes=True)
 
+    async def set_auditor(
+        self, principal: Principal, username: str, auditor: bool
+    ) -> UserRecord:
+        """Let a user read every team project and the audit log, or not."""
+        async with self._database.session() as session, session.begin():
+            user = await self._find(session, username)
+            if user.is_auditor != auditor:
+                user.is_auditor = auditor
+                AuditLog.add(
+                    session,
+                    principal.user_id,
+                    "user.auditor_give" if auditor else "user.auditor_take",
+                    f"user:{username}",
+                )
+            return UserRecord.model_validate(user, from_attributes=True)
+
     async def sign_out(self, principal: Principal, username: str) -> None:
         """End every session of a user, for example when somebody else has
         the account. The password and the API keys stay."""
@@ -98,7 +114,7 @@ class AccountService:
                 f"user:{username}",
                 detail={"via": "command line"},
             )
-        self._throttle.succeeded(username)
+        self._throttle.forget(username)
 
     async def change_profile(
         self, principal: Principal, change: ProfileUpdate
@@ -118,6 +134,12 @@ class AccountService:
                     detail={"before": before, "after": change.display_name},
                 )
         return principal.model_copy(update={"display_name": change.display_name})
+
+    async def tour_seen(self, principal: Principal) -> None:
+        """The tour of the menus opened; it does not open again."""
+        async with self._database.session() as session, session.begin():
+            user = await self._find(session, principal.username)
+            user.tour_seen_at = user.tour_seen_at or datetime.now(UTC)
 
     async def change_password(
         self,
@@ -144,7 +166,7 @@ class AccountService:
         if not valid:
             self._throttle.failed(address, principal.username)
             raise InvalidInputError("the current password is wrong")
-        self._throttle.succeeded(principal.username)
+        self._throttle.succeeded(address, principal.username)
 
     # ------------------------------------------------------------ helpers
 

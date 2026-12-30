@@ -62,18 +62,20 @@ class TestUploadRules:
 
     def test_size_and_row_limits(self, monkeypatch):
         monkeypatch.setattr(UploadRules, "MAX_ROWS", 2)
-        with pytest.raises(InvalidInputError, match="3 rows; the limit is 2"):
+        with pytest.raises(InvalidInputError, match="3 rows. The limit is 2"):
             self.rules.check(AssetKind.DATASET, "s.jsonl", Jsonl.tickets(3))
         monkeypatch.setattr(UploadRules, "MAX_BYTES", 10)
         with pytest.raises(InvalidInputError, match="limit is 10"):
             self.rules.check(AssetKind.CORPUS, "doc.txt", b"x" * 11)
 
     def test_kind_decides_the_file_types(self):
-        with pytest.raises(InvalidInputError, match="a dataset must be a .jsonl"):
+        with pytest.raises(
+            InvalidInputError, match="a dataset must be a .csv or .jsonl"
+        ):
             self.rules.check(AssetKind.DATASET, "doc.pdf", b"%PDF-1.7")
         with pytest.raises(InvalidInputError, match="not a PDF"):
             self.rules.check(AssetKind.CORPUS, "doc.pdf", b"hello")
-        checked = self.rules.check(AssetKind.CORPUS, "DOC.PDF", b"%PDF-1.7 ...")
+        checked = self.rules.check(AssetKind.CORPUS, "DOC.PDF", b"%PDF-1.7 ... %%EOF")
         assert checked.rows is None and checked.fields == []
 
 
@@ -119,7 +121,7 @@ class TestAssetApi:
         assert asset["latest"]["fields"] == ["id", "text", "label"]
         assert asset["project"] == "support"
         listed = gates.users["viewer"].get(ASSETS, params={"kind": "dataset"}).json()
-        assert [item["name"] for item in listed] == ["golden"]
+        assert [item["name"] for item in listed] == ["golden", "tickets"]
 
     def test_upload_without_suite_fields_is_refused(self, gates):
         content = Jsonl.of([{"text": "no label"}])

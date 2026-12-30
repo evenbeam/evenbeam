@@ -121,7 +121,7 @@ class AddressGuard:
             or address.is_reserved
         ):
             raise AddressRefusedError(
-                f"'{host}' is an internal address of the server; for a service on "
+                f"'{host}' is an internal address of the server. For a service on "
                 "this computer use host.docker.internal"
             )
         if ip in own or str(address) in own:

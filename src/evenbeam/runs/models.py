@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from evenbeam.engine import NodeRunStatus, RunStatus, Workflow
 
@@ -14,6 +14,8 @@ class RunRequest(BaseModel):
     # A saved workflow version that ``workflow`` is equal to. The run then
     # shows in the history of that workflow.
     workflow_version_id: int | None = None
+    # The agent version that the workflow came from, e.g. "support/triage@v2".
+    started_from: str | None = Field(default=None, max_length=300)
 
 
 class RunAccepted(BaseModel):
@@ -51,6 +53,17 @@ class RunSummary(BaseModel):
     # None for an unsaved workflow and for a gate.
     workflow_id: int | None = None
     workflow_version: str | None = None
+    # What the gate node of the run decided, e.g. "FAIL"; None: no gate node,
+    # or it has not decided.
+    verdict: str | None = None
+    # The gate of an agent that this run belongs to; None: a try in Studio.
+    gate_id: int | None = None
+    # The agent version that a try in Studio came from.
+    started_from: str | None = None
+    # The answers of all model nodes of a run that did not succeed (yet), and
+    # how many they want; None: no model node has started.
+    answered: int | None = None
+    total: int | None = None
 
 
 class RunPage(BaseModel):
@@ -155,6 +168,8 @@ class QueuedRunRow(BaseModel):
     project_id: int
     workflow: str
     created_at: datetime
+    # A gate runs for minutes; a try in Studio takes seconds.
+    is_gate: bool = False
 
 
 class QueuedRun(BaseModel):

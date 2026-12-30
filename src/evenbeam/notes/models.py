@@ -2,8 +2,14 @@
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
+
+# Spaces only are not a note.
+NoteBody = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)
+]
 
 
 class NoteTarget(StrEnum):
@@ -21,7 +27,7 @@ class NoteTarget(StrEnum):
 class NoteCreate(BaseModel):
     target_kind: NoteTarget
     target: str = Field(min_length=1, max_length=200)
-    body: str = Field(min_length=1, max_length=5000)
+    body: NoteBody
     # Open in the inbox until somebody solves it.
     needs_answer: bool = False
 
@@ -29,7 +35,7 @@ class NoteCreate(BaseModel):
 class NoteChange(BaseModel):
     """A field that is left out does not change."""
 
-    body: str | None = Field(default=None, min_length=1, max_length=5000)
+    body: NoteBody | None = None
     needs_answer: bool | None = None
 
 

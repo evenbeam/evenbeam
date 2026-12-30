@@ -2,6 +2,7 @@
 
 from .agreement import JudgeAgreementService
 from .changes import InputChanges
+from .evidence import GateEvidence
 from .library import SuiteLibrary
 from .models import (
     GateComparison,
@@ -37,6 +38,7 @@ from .suites import SuiteCompiler, SuiteStore
 
 __all__ = [
     "GateComparison",
+    "GateEvidence",
     "GateFilter",
     "GateRequest",
     "GateRunRecord",

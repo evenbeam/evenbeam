@@ -80,17 +80,22 @@ class AdminRoutes:
     async def update_user(
         self, username: str, body: UserUpdate, request: Request
     ) -> UserRecord:
-        """Deactivate or activate a user, or give and take admin rights.
+        """Deactivate or activate a user, or give and take admin or auditor rights.
         Deactivation ends the sessions and revokes the API keys."""
         principal = await self._auth.principal(request)
         self._policy.require(principal, "user.manage")
+        user = None
         if body.is_admin is not None:
             user = await self._accounts.set_admin(principal, username, body.is_admin)
-            if body.is_active is None:
-                return user
-        if body.is_active is None:
+        if body.is_auditor is not None:
+            user = await self._accounts.set_auditor(
+                principal, username, body.is_auditor
+            )
+        if body.is_active is not None:
+            user = await self._accounts.set_active(principal, username, body.is_active)
+        if user is None:
             raise InvalidInputError("nothing to change")
-        return await self._accounts.set_active(principal, username, body.is_active)
+        return user
 
     async def password_link(
         self, username: str, request: Request

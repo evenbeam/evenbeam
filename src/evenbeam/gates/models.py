@@ -2,11 +2,14 @@
 
 import hashlib
 import json
+import math
 from datetime import datetime
 from enum import Enum
+from statistics import NormalDist
 from typing import Any, ClassVar
 
 from evenbeam_sdk.eval.scorer_models import ScorerConfig
+from evenbeam_sdk.stats.percentiles import Percentiles
 from pydantic import BaseModel, Field, model_validator
 
 from evenbeam.runs.models import MetricPair, RunUsage
@@ -18,6 +21,14 @@ class SuiteDataset(BaseModel):
     sha256: str | None = None
     expected_field: str | None = None
     fields: list[str] = Field(default_factory=list)
+    # What the agent of a gate reads from a question, in place of ``fields``:
+    # an agent that searches documents finds the context itself. The gate
+    # sets it; a suite file does not.
+    asks: list[str] | None = None
+
+    @property
+    def inputs(self) -> list[str]:
+        return self.fields if self.asks is None else self.asks
 
 
 class RateThreshold(BaseModel):
@@ -33,7 +44,7 @@ class PairedSettings(BaseModel):
     ``margin`` worse (one-sided lower bound at level 1 - alpha)."""
 
     margin: float = Field(default=0.05, ge=0.0, lt=1.0)
-    alpha: float = Field(default=0.05, gt=0.0, lt=0.5)
+    alpha: float = Field(default=0.025, gt=0.0, lt=0.5)
 
 
 class SuiteChecks(BaseModel):
@@ -120,6 +131,35 @@ class Suite(BaseModel):
             limits["service"] = self.service.min_ci_lower
         return limits
 
+    def least_samples(self) -> int:
+        """With fewer samples no answer can give a PASS, not even when all are
+        right: the low end of n out of n is n / (n + z²)."""
+        strictest = min(max(self.rate_limits().values(), default=0.0), 0.999)
+        z2 = NormalDist().inv_cdf(0.975) ** 2
+        needed = math.ceil(z2 * strictest / (1 - strictest))
+        lines = max(needed, self.min_n.rate, self._least_pairs())
+        # A review gate counts lines here, and its calls apart.
+        return lines if self.review else max(lines, self.least_questions())
+
+    def least_questions(self) -> int:
+        """The questions that the check of the answer time needs."""
+        calls = self.min_n.latency
+        if self.checks.latency is not None:
+            calls = max(calls, Percentiles.needed_n(95))
+        return math.ceil(calls / self.reruns)
+
+    def _least_pairs(self) -> int:
+        """The comparison with the live version when both are always right."""
+        paired = self.checks.vs_baseline
+        if paired is None:
+            return 0
+        if paired.margin <= 0:
+            return self.min_n.paired
+        z2 = NormalDist().inv_cdf(1 - paired.alpha) ** 2
+        return max(
+            self.min_n.paired, math.ceil(z2 * (1 - paired.margin) / paired.margin)
+        )
+
     @model_validator(mode="after")
     def _check_consistency(self) -> "Suite":
         checks = self.checks
@@ -131,7 +171,7 @@ class Suite(BaseModel):
         if checks.match is not None and not self.dataset.expected_field:
             raise ValueError("the match check needs dataset.expected_field")
         if checks.vs_baseline is not None and checks.match is None:
-            raise ValueError("vs_baseline compares the match scores; set match")
+            raise ValueError("vs_baseline compares the match scores. Set match")
         if checks.determinism is not None and self.reruns < 2:
             raise ValueError("the determinism check needs reruns of 2 or more")
         review_checks = (checks.security_recall, checks.finding_precision)
@@ -158,6 +198,18 @@ class Suite(BaseModel):
     @property
     def ref(self) -> str:
         return f"{self.name}@{self.version}"
+
+    @property
+    def needs_expected(self) -> bool:
+        """The scorer compares with the expected output of each question. A
+        fixed pattern does not, and in a review no line means no issue."""
+        return self.scorer is not None and not (
+            self.scorer.name == "regex" and self.scorer.pattern
+        )
+
+    def open_checks(self) -> list[str]:
+        """The rate checks that every agent passes: their limit is 0."""
+        return [name for name, limit in self.rate_limits().items() if limit <= 0]
 
 
 class GateRequest(BaseModel):
@@ -204,12 +256,35 @@ class CheckSummary(BaseModel):
     n_needed: int | None = None
 
 
+class StepSummary(BaseModel):
+    """What one step did in all questions of a gate."""
+
+    name: str
+    kind: str
+    model: str | None = None
+    # Questions that reached the step, and those that failed in it.
+    n: int
+    errors: int
+    p95_s: float | None = None
+    # The questions with a wrong answer, and how many of them this step
+    # explains: a search that did not find the right document, or an answer
+    # that is wrong with the right document. None: the dataset does not have
+    # ``expected_source``, or nobody can tell for this step.
+    wrong_answers: int = 0
+    wrong_here: int | None = None
+
+
 class GateSummary(BaseModel):
     """The figures of a finished gate run, kept with the run for list views."""
 
     rates: list[RateSummary]
     latency: LatencySummary | None
     checks: list[CheckSummary]
+    # Answers of the candidate that ``max_tokens`` cut off.
+    cut_answers: int = 0
+    # The steps of an agent with more than one; they explain the result and
+    # do not decide it.
+    steps: list[StepSummary] = Field(default_factory=list)
 
 
 class ResolvedModel(BaseModel):
@@ -237,11 +312,20 @@ class ResolvedInputs(BaseModel):
     dataset_sha256: str | None = None
     corpus_sha256: str | None = None
     prompt_ref: int | None = None
+    # The models of the steps before the answer, in order.
+    steps: list[ResolvedModel] = Field(default_factory=list)
+    # Corpus name -> the sha256 that the gate searched. The live address uses
+    # the same ones. ``corpus_sha256`` changes with them.
+    documents: dict[str, str] = Field(default_factory=dict)
 
     def content_hash(self) -> str:
-        canonical = json.dumps(
-            self.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
-        )
+        data = self.model_dump(mode="json")
+        # The hash of a gate without steps and documents stays as it was. An
+        # older gate of a RAG agent did not search, so it is another gate.
+        for name in ("steps", "documents"):
+            if not data[name]:
+                del data[name]
+        canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -302,6 +386,14 @@ class GateRunRecord(BaseModel):
     changes: list[InputChange] | None = None
     # True: the gate stopped or broke, and its answers are kept.
     can_continue: bool = False
+    # False: it asked the sample questions of the suite, as gates did before
+    # v1.1. It says nothing about the agent and does not count as a result.
+    own_data: bool = True
+    # How many different versions of the agent were tested with these
+    # questions up to this gate (one gate only). A dataset that chose many
+    # versions says less about new questions (Dwork, C. et al. (2015). The
+    # reusable holdout. Science 349, 636-638).
+    tries: int | None = None
 
 
 class GateSettings(BaseModel):
@@ -310,7 +402,8 @@ class GateSettings(BaseModel):
 
     # The suite of the agent's gates; empty: the suite named like its type.
     suite: str = ""
-    # An uploaded dataset version instead of the suite's own file.
+    # The agent's own questions: a dataset version of its project. A gate
+    # does not start without them.
     dataset_version_id: int | None = None
     # Or a dataset by name: each gate reads its official version, else its
     # latest, so a new official golden set reaches the nightly gate.
@@ -331,8 +424,36 @@ class GateSettings(BaseModel):
 
 
 class JudgeAgreement(BaseModel):
+    """A judge counts only when it says the same as a person: at least
+    ``LEAST`` answers, and ``SHARE`` of them alike."""
+
+    LEAST: ClassVar[int] = 10
+    SHARE: ClassVar[float] = 0.8
+
     same: int = Field(ge=0)
     total: int = Field(ge=1, le=100)
+    # The judge that these answers are about: a new one needs a new test.
+    model: str = ""
+    question: str = ""
+
+    @model_validator(mode="after")
+    def _check_counts(self) -> "JudgeAgreement":
+        if self.same > self.total:
+            raise ValueError("same cannot be more than total")
+        return self
+
+    def problem(self, judge: JudgeCheck) -> str | None:
+        """Why the judge may not decide yet; None: it may."""
+        if (self.model, self.question) != (judge.model, judge.question):
+            return "compare this judge and its question with your own opinion first"
+        if self.total < self.LEAST:
+            return f"compare at least {self.LEAST} answers. You compared {self.total}"
+        if self.same < self.SHARE * self.total:
+            return (
+                f"the judge said the same as you for {self.same} of {self.total}"
+                f" answers. It needs {math.ceil(self.SHARE * self.total)}"
+            )
+        return None
 
 
 class GateSettingsView(BaseModel):
@@ -348,8 +469,19 @@ class GateSettingsView(BaseModel):
     suite_service: ServiceCheck | None = None
     # Fields that a dataset of this suite needs.
     required_fields: list[str]
-    # "name@number" of the uploaded dataset, or the suite's file path.
-    dataset: str
+    # "name@number" of the agent's own questions; None: it has none yet, so
+    # no gate can start.
+    dataset: str | None
+    dataset_rows: int | None = None
+    # What the gate counts: the rows, or the marked lines of a review suite.
+    dataset_samples: int | None = None
+    counts_lines: bool = False
+    # What a person should look at in the questions.
+    dataset_warnings: list[str] = Field(default_factory=list)
+    # With fewer samples the gate cannot say PASS.
+    min_rows: int
+    # The highest limit of the gate: the reason for min_rows.
+    strictest: float = 0.0
 
 
 class SuiteDetail(BaseModel):

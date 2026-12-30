@@ -57,7 +57,7 @@ class LabDirectory:
     @staticmethod
     def off_message(labs: list[str]) -> str:
         return (
-            f"turned off: the {' and the '.join(labs)} lab; an admin can turn it on"
+            f"turned off: the {' and the '.join(labs)} lab. An admin can turn it on"
             " (Operate, Labs)"
         )
 
@@ -99,4 +99,4 @@ class LabDirectory:
         names = ", ".join(
             f"the {lab} lab (profile {cls.PROFILES.get(lab, '?')})" for lab in labs
         )
-        return f"not installed in this deployment: {names}; start it with make up"
+        return f"not installed in this deployment: {names}. Start it with make up"

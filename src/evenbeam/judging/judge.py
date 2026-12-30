@@ -9,8 +9,8 @@ import re
 from abc import ABC, abstractmethod
 from typing import ClassVar
 
-from evenbeam.client.gateway import GatewayChatClient
 from evenbeam.client.models import ChatMessage
+from evenbeam.client.patient import ChatClient, PatientChat
 from evenbeam.outbound import OutboundError, OutboundService
 
 from .errors import JudgeSilentError
@@ -54,9 +54,9 @@ class ModelJudge(Judge):
     THOUGHTS = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
     WORD = re.compile(r"\b(yes|no)\b", re.IGNORECASE)
 
-    def __init__(self, client: GatewayChatClient, model: str, question: str) -> None:
+    def __init__(self, client: ChatClient, model: str, question: str) -> None:
         self.name = model
-        self._client = client
+        self._client = PatientChat(client)
         self._question = question
 
     async def ask(self, item: JudgedAnswer) -> Verdict | None:

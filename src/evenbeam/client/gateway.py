@@ -80,6 +80,15 @@ class GatewayChatClient:
             logger.warning("Cannot list the models of the gateway: %r", error)
             return None
 
+    async def embedders(self) -> set[str]:
+        """Models that only make embeddings, by what the local server says
+        about them. They cannot answer a question."""
+        return {
+            str(item.get("name"))
+            for item in await self.tags() or []
+            if (can := item.get("capabilities")) and "completion" not in can
+        }
+
     async def model_providers(self) -> dict[str, str] | None:
         """Model name -> provider of every model the gateway serves, or None
         when it does not answer."""
@@ -144,6 +153,7 @@ class GatewayChatClient:
             latency_s=latency_s,
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
+            cut=body["choices"][0].get("finish_reason") == "length",
         )
 
     @classmethod

@@ -5,13 +5,14 @@ from typing import ClassVar
 
 import httpx
 
+from .golden import DemoQuestions
 from .models import DemoData
 
 
 class FleetSeeder:
     """Adds ``size`` agents named ``fleet-001`` and up. The agents take the
     demo projects in turn; their types take turns between the suites that
-    need no uploaded file. Each new version gets one gate; the studio queue
+    need no corpus. Each new version gets one gate; the studio queue
     runs the gates a few at a time."""
 
     TYPES: ClassVar[tuple[str, ...]] = ("chat", "extraction")
@@ -27,6 +28,7 @@ class FleetSeeder:
         self._data = data
         self._size = size
         self._model = model
+        self._questions = DemoQuestions(http)
 
     def projects(self) -> list[tuple[str, str]]:
         """(team, project) of the demo projects, the team's own first."""
@@ -62,6 +64,7 @@ class FleetSeeder:
         ).json()
         if not version["created"]:
             return f"{version['ref']}: exists"
+        self._questions.give(project, slug, agent_type)
         gate = self._check(
             self._http.post(
                 f"{base}/{slug}/versions/{version['number']}/gates",

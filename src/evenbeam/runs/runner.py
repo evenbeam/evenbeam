@@ -5,6 +5,7 @@ import contextlib
 import logging
 from datetime import datetime, timedelta
 
+from evenbeam.client.lab_space import LabSpace
 from evenbeam.engine import (
     FanOutObserver,
     NodeCatalog,
@@ -15,6 +16,7 @@ from evenbeam.engine import (
 )
 
 from .answers import AnswerStore
+from .budget import RunBudget
 from .events import BrokerObserver, RunEventBroker
 from .finisher import RunFinisher
 from .recorder import RunRecorder
@@ -28,6 +30,10 @@ class RunRunner:
     HEARTBEAT_S = 30.0
     # The executor looks this often if a person stopped the run.
     STOP_CHECK_S = 2.0
+    # The budget needs a look at each fifth stop check only.
+    BUDGET_EVERY = 5
+    # A run that stops its worker each time must not do it for ever.
+    MOST_LOST = 2
 
     def __init__(
         self, catalog: NodeCatalog, store: RunStore, broker: RunEventBroker
@@ -39,6 +45,8 @@ class RunRunner:
         # subscribers hear of it.
         self._observer = FanOutObserver([RunRecorder(store), BrokerObserver(broker)])
         self._finishers: list[RunFinisher] = []
+        # None: no daily limits (tests, dev).
+        self.budget: RunBudget | None = None
 
     def add_finisher(self, finisher: RunFinisher) -> None:
         self._finishers.append(finisher)
@@ -111,6 +119,9 @@ class RunRunner:
 
     async def _execute(self, run_id: str) -> RunResult:
         record = await self._store.get(run_id)
+        async with self._store.database.session() as session:
+            project = await self._store.project_of(session, run_id)
+        LabSpace.enter(project.id)
         answers = AnswerStore(self._store.database)
         executor = WorkflowExecutor(self._catalog, self._observer, answers)
         return await executor.execute(
@@ -120,9 +131,16 @@ class RunRunner:
     async def _watch(
         self, run_id: str, launch: datetime, work: asyncio.Task[RunResult]
     ) -> None:
-        """Cancel the work when the run no longer runs in this launch."""
+        """Cancel the work when the run no longer runs in this launch, and
+        end the run when its project used the limit of the day."""
+        look = 0
         while not work.done():
             try:
+                look += 1
+                if self.budget is not None and look % self.BUDGET_EVERY == 0:
+                    reason = await self.budget.used_up(run_id)
+                    if reason is not None:
+                        await self.stop(run_id, reason)
                 if not await self._store.is_running(run_id, launch):
                     work.cancel()
                     return
@@ -135,10 +153,18 @@ class RunRunner:
         return await self._close(await self._store.unfinished(), message)
 
     async def reap(self, silent_for: timedelta, waiting_for: timedelta) -> int:
-        """Close runs whose worker is gone (Celery): no heartbeat for
-        ``silent_for``, or never started in ``waiting_for``."""
-        run_ids = await self._store.stale(silent_for, waiting_for)
-        return await self._close(run_ids, "worker lost: no heartbeat")
+        """Runs whose worker is gone (Celery): no heartbeat for
+        ``silent_for``, or never started in ``waiting_for``. They wait for
+        another worker, and close only when that does not help."""
+        lost = []
+        for run_id in await self._store.stale(silent_for, waiting_for):
+            if await self._store.mark_lost(run_id, self.MOST_LOST):
+                logger.warning("run %s lost its worker and waits again", run_id)
+            else:
+                lost.append(run_id)
+        return await self._close(
+            lost, "the worker stopped during this run, again and again"
+        )
 
     async def _close(self, run_ids: list[str], message: str) -> int:
         closed = 0

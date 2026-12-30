@@ -19,13 +19,20 @@ class GatewayAdminClient:
     ``LLM_API_KEY=...``); only studio-core has it, not the workers."""
 
     KEY_VARIABLE = "LLM_API_KEY"
+    # The gateway's fake provider, for the tests of a deployment.
+    TEST_KIND = "mock"
 
     def __init__(
         self,
         base_url: str,
         api_key: str | None,
         transport: httpx.AsyncBaseTransport | None = None,
+        test_models: bool = False,
     ) -> None:
+        self._test_models = test_models
+        # Providers that the last report left out.
+        self.hidden: set[str] = set()
+        self.not_ready: set[str] = set()
         self._api_key = api_key
         self._client = httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
@@ -39,7 +46,8 @@ class GatewayAdminClient:
         base_url = os.getenv("GATEWAY_URL") or os.getenv(
             "OLLAMA_HOST", "http://localhost:8080"
         )
-        return cls(base_url, cls.read_key(os.getenv("GATEWAY_ADMIN_KEY_FILE", "")))
+        key = cls.read_key(os.getenv("GATEWAY_ADMIN_KEY_FILE", ""))
+        return cls(base_url, key, test_models=os.getenv("STUDIO_TEST_MODELS") == "1")
 
     @classmethod
     def read_key(cls, path: str) -> str | None:
@@ -51,9 +59,7 @@ class GatewayAdminClient:
         return None
 
     async def providers(self) -> ProviderReport:
-        return ProviderReport.model_validate(
-            await self._call("GET", "/admin/providers")
-        )
+        return self._report(await self._call("GET", "/admin/providers"))
 
     async def set_egress(
         self, mode: str | None, hosts: list[str] | None
@@ -97,7 +103,30 @@ class GatewayAdminClient:
     async def _change(
         self, method: str, path: str, body: dict[str, Any] | None = None
     ) -> ProviderReport:
-        return ProviderReport.model_validate(await self._call(method, path, body))
+        return self._report(await self._call(method, path, body))
+
+    def _report(self, body: Any) -> ProviderReport:
+        """Without the fake provider: a person never picks it."""
+        report = ProviderReport.model_validate(body)
+        # A remote provider without its key, or closed by the egress rule,
+        # answers nothing: its models are no choice for a person.
+        self.not_ready = {
+            p.name
+            for p in report.providers
+            if not p.local
+            and p.kind != self.TEST_KIND
+            and (not p.allowed or (p.key_env and not p.key_set))
+        }
+        if self._test_models:
+            return report
+        hidden = {p.name for p in report.providers if p.kind == self.TEST_KIND}
+        self.hidden = hidden
+        return report.model_copy(
+            update={
+                "providers": [p for p in report.providers if p.name not in hidden],
+                "models": [m for m in report.models if m.provider not in hidden],
+            }
+        )
 
     @staticmethod
     def _quote(name: str) -> str:
@@ -121,7 +150,7 @@ class GatewayAdminClient:
     ) -> dict[str, Any]:
         if not self._api_key:
             raise GatewayAdminError(
-                "studio-core has no gateway admin key (GATEWAY_ADMIN_KEY_FILE); "
+                "studio-core has no gateway admin key (GATEWAY_ADMIN_KEY_FILE). "
                 "run make keys and restart the stack"
             )
         try:

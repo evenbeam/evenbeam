@@ -10,7 +10,7 @@ from typing import ClassVar
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from evenbeam.agents import RegistryService, Stage
+from evenbeam.agents import AgentPreparation, RegistryService, Stage
 from evenbeam.audit import AuditLog
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
@@ -55,9 +55,8 @@ class ArchiveService:
         ArchiveKind.IMPORT: TraceImportRow,
     }
     WRITE: ClassVar[dict[ArchiveKind, str]] = {
-        ArchiveKind.AGENT: "agent.update",
         ArchiveKind.ASSET: "asset.write",
-        ArchiveKind.PROMPT: "asset.write",
+        ArchiveKind.PROMPT: "prompt.write",
         ArchiveKind.WORKFLOW: "run.create",
         ArchiveKind.SUITE: "agent.update",
         ArchiveKind.CHECK_SERVICE: "agent.update",
@@ -69,6 +68,7 @@ class ArchiveService:
         self._database = database
         self._policy = policy
         self._scope = ProjectScope(policy)
+        self._preparation = AgentPreparation(self._scope)
 
     async def all(
         self, principal: Principal, project: str | None = None
@@ -120,9 +120,12 @@ class ArchiveService:
     ) -> tuple[Row, ProjectRow]:
         row = await self._find(session, principal, body)
         project = await session.get(ProjectRow, row.project_id)
-        await self._scope.check(
-            session, principal, project, self.WRITE[body.kind], write=True
-        )
+        if isinstance(row, AgentRow):
+            await self._preparation.check(session, principal, project, row)
+        else:
+            await self._scope.check(
+                session, principal, project, self.WRITE[body.kind], write=True
+            )
         return row, project
 
     async def _change_team(
@@ -169,7 +172,7 @@ class ArchiveService:
                 )
             )
             if live is not None:
-                raise ConflictError(f"v{live} is live; retire it first")
+                raise ConflictError(f"v{live} is live. Retire it first")
         if isinstance(row, OwnSuiteRow):
             used = await OwnSuiteService.used_by(session, row)
             if used:

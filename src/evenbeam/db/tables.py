@@ -13,11 +13,13 @@ from sqlalchemy import (
     Date,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     false,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -53,6 +55,8 @@ class RunRow(Base):
     heartbeat_at: Mapped[datetime | None]
     # When the queue gave the run to an executor; None while it is queued.
     launched_at: Mapped[datetime | None]
+    # How many times the worker of the run was lost.
+    lost: Mapped[int] = mapped_column(Integer, default=0)
     # The saved workflow version the run started from; empty for an unsaved
     # workflow and for a gate.
     workflow_version_id: Mapped[int | None] = mapped_column(
@@ -124,8 +128,11 @@ class UserRow(Base):
     # argon2id hash; None for a service account that signs in with keys only.
     password_hash: Mapped[str | None] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(default=False)
+    is_auditor: Mapped[bool] = mapped_column(default=False)
     is_active: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime]
+    # When the tour of the menus opened; None: the user is new.
+    tour_seen_at: Mapped[datetime | None]
 
 
 class SessionRow(Base):
@@ -322,6 +329,14 @@ class AgentVersionRow(Base):
     __table_args__ = (
         UniqueConstraint("agent_id", "number"),
         UniqueConstraint("agent_id", "content_hash"),
+        # One live version for each agent.
+        Index(
+            "uq_agent_versions_live",
+            "agent_id",
+            unique=True,
+            postgresql_where=text("stage = 'production'"),
+            sqlite_where=text("stage = 'production'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -332,6 +347,8 @@ class AgentVersionRow(Base):
     content_hash: Mapped[str] = mapped_column(String(64))
     spec: Mapped[dict[str, Any]]
     stage: Mapped[str] = mapped_column(String(20), index=True)
+    # A name for people; not part of the content hash.
+    label: Mapped[str] = mapped_column(String(100), default="")
     created_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -856,3 +873,18 @@ class ProjectUsageRow(Base):
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     requests: Mapped[int] = mapped_column(Integer, default=0)
     tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class LiveCallRow(Base):
+    """One question to the live address of an agent: when, how long, and
+    whether it got an answer. No text and no user."""
+
+    __tablename__ = "live_calls"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agent_version_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_versions.id", ondelete="CASCADE"), index=True
+    )
+    at: Mapped[datetime] = mapped_column(index=True)
+    latency_s: Mapped[float] = mapped_column(Float)
+    answered: Mapped[bool]

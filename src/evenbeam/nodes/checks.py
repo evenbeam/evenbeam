@@ -105,7 +105,7 @@ class MatchScorerNode(Node):
         for row in predictions.first_run():
             if row.expected is None:
                 raise ValueError(
-                    f"item '{row.item_id}' has no expected output; "
+                    f"item '{row.item_id}' has no expected output. "
                     "set expected_field on the dataset"
                 )
             passed[row.item_id] = row.output is not None and scorer.passes(

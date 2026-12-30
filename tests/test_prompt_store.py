@@ -39,11 +39,11 @@ class TestPromptStore:
         detail = gates.users["viewer"].get(f"{PROMPTS}/{prompt['id']}").json()
         assert [v["number"] for v in detail["history"]] == [2, 1]
 
-    def test_a_bad_template_is_refused(self, gates):
-        response = self.create(gates.admin, template="Ticket: {0}")
-
-        assert response.status_code == 422
-        assert "not valid" in response.json()["error"]["message"]
+    def test_the_rules_of_a_code_reviewer_have_no_field(self, gates):
+        """The store takes them; an agent that asks refuses them later."""
+        rules = self.create(gates.admin, template="Flag every use of eval.")
+        assert rules.status_code == 201
+        assert self.create(gates.admin, template="").status_code == 422
 
     def test_used_by_lists_versions_with_the_same_text(self, gates):
         prompt = self.create(gates.admin).json()

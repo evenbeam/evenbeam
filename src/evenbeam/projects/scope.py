@@ -2,8 +2,9 @@
 
 A user sees their own personal projects and the projects of their teams.
 Platform admins see the same: an admin who is not in a team does not see
-its projects. A project that the user does not see answers 404, so its
-existence stays hidden. The system scheduler sees every project.
+its projects, but reads which team to join. Another user gets 404 for a
+project that they do not see, so its existence stays hidden. An auditor
+reads every team project and changes nothing. The system scheduler sees every project.
 
 In a team project, the user's project role gives the permissions. A team
 lead is a lead in every project of the team. A team member without a
@@ -13,7 +14,7 @@ project role sees the project's name only: its contents answer 403.
 from datetime import datetime
 from typing import ClassVar
 
-from sqlalchemy import Select, or_, select
+from sqlalchemy import ColumnElement, Select, and_, false, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.auth import AccessPolicy, Principal, ProjectRole, Role
@@ -42,6 +43,7 @@ class ProjectScope:
         return query.outerjoin(TeamRow, TeamRow.id == ProjectRow.team_id).where(
             or_(
                 ProjectRow.owner_user_id == principal.user_id,
+                and_(ProjectScope.audits(principal), ProjectRow.team_id.is_not(None)),
                 TeamRow.slug.in_(list(principal.roles)),
             )
         )
@@ -62,6 +64,7 @@ class ProjectScope:
         return query.outerjoin(TeamRow, TeamRow.id == ProjectRow.team_id).where(
             or_(
                 ProjectRow.owner_user_id == principal.user_id,
+                and_(ProjectScope.audits(principal), ProjectRow.team_id.is_not(None)),
                 TeamRow.slug.in_(teams),
                 ProjectRow.slug.in_(list(principal.project_roles)),
             )
@@ -87,7 +90,17 @@ class ProjectScope:
             return False
         if project.owner_user_id is not None:
             return project.owner_user_id == principal.user_id
-        return team is not None and team in principal.roles
+        return team is not None and (
+            team in principal.roles or ProjectScope._is_auditor(principal)
+        )
+
+    @staticmethod
+    def _is_auditor(principal: Principal) -> bool:
+        return principal.is_auditor and principal.key_project is None
+
+    @staticmethod
+    def audits(principal: Principal) -> ColumnElement[bool]:
+        return true() if ProjectScope._is_auditor(principal) else false()
 
     @staticmethod
     def role(
@@ -110,7 +123,11 @@ class ProjectScope:
             return False
         if principal.user_id is None or project.owner_user_id is not None:
             return True
-        return principal.is_admin or self.role(principal, project, team) is not None
+        return (
+            principal.is_admin
+            or self._is_auditor(principal)
+            or self.role(principal, project, team) is not None
+        )
 
     def allows(
         self,
@@ -133,7 +150,9 @@ class ProjectScope:
             if principal.key_role is None:
                 return True
             return permission in self._policy.permissions(principal.key_role)
-        if principal.is_admin:
+        if principal.is_admin and team in principal.roles:
+            return True
+        if self._policy.audits(principal, permission):
             return True
         if permission in self._policy.admin_only:
             return False
@@ -151,9 +170,10 @@ class ProjectScope:
         project = await session.scalar(
             select(ProjectRow).where(ProjectRow.slug == slug)
         )
-        if project is None or not self.sees(
-            principal, project, await self.team_of(session, project)
-        ):
+        team = await self.team_of(session, project) if project else None
+        if project is None or not self.sees(principal, project, team):
+            if team is not None and principal.is_admin:
+                raise ForbiddenError(self.join_first(team))
             raise NotFoundError(f"project '{slug}' does not exist")
         return project
 
@@ -193,12 +213,12 @@ class ProjectScope:
     def check_open(name: str, archived_at: datetime | None) -> None:
         """409: an archived thing takes no change."""
         if archived_at is not None:
-            raise ConflictError(f"{name} is archived; bring it back first")
+            raise ConflictError(f"{name} is archived. Bring it back first")
 
     @staticmethod
     def join_first(team: str) -> str:
         """An admin knows every team, so the answer names the missing step."""
-        return f"you are not a member of team '{team}'; add yourself to it first"
+        return f"you are not a member of team '{team}'. Add yourself to it first"
 
     async def for_team(
         self,
@@ -231,7 +251,7 @@ class ProjectScope:
         )
         if len(projects) != 1:
             raise ConflictError(
-                f"team '{team_slug}' has {len(projects)} projects; "
+                f"team '{team_slug}' has {len(projects)} projects. "
                 "name one with ?project="
             )
         return projects[0]
@@ -254,3 +274,15 @@ class ProjectScope:
             return None
         team = await session.get(TeamRow, project.team_id)
         return team.slug if team else None
+
+    @staticmethod
+    async def teams_of(
+        session: AsyncSession, projects: list[ProjectRow]
+    ) -> dict[int, str | None]:
+        """Project id -> team slug, with one query."""
+        wanted = {project.team_id for project in projects if project.team_id}
+        rows = await session.execute(
+            select(TeamRow.id, TeamRow.slug).where(TeamRow.id.in_(wanted))
+        )
+        slugs = dict(rows.tuples().all())
+        return {project.id: slugs.get(project.team_id or 0) for project in projects}

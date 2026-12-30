@@ -1,5 +1,6 @@
 """Collects the system status: gateway, executor and run queue."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Literal
 
@@ -44,5 +45,9 @@ class SystemStatusService:
         )
 
     async def models(self) -> ModelList:
-        names = await self._gateway.models()
-        return ModelList(models=names or [], reachable=names is not None)
+        """The models that can answer a question."""
+        names, silent = await asyncio.gather(
+            self._gateway.models(), self._gateway.embedders()
+        )
+        answering = [name for name in names or [] if name not in silent]
+        return ModelList(models=answering, reachable=names is not None)

@@ -4,7 +4,10 @@ import json
 from pathlib import Path
 from typing import Any, ClassVar
 
+import httpx
+
 from evenbeam.client.lab_directory import LabDirectory
+from evenbeam.client.labs import LabClient
 from evenbeam.client.models import ChatMessage, ChatReply, LabStatus
 from evenbeam.engine import Workflow, WorkflowEdge, WorkflowNode
 from evenbeam.providers import (
@@ -21,7 +24,7 @@ class FakeChatClient:
     """Answers like a model that labels support tickets.
 
     - "good": always the right label, as JSON
-    - "bad": the wrong label for every item whose index is a multiple of 3
+    - "bad": the wrong label for 35 of the 75 items
     - "down": every call fails
     """
 
@@ -41,9 +44,17 @@ class FakeChatClient:
         self.calls += 1
         if model == "down":
             raise ConnectionError("model is down")
+        if model == "copy":
+            # The first step of a flow: it gives its text to the next one.
+            return ChatReply(
+                output=messages[-1].content,
+                latency_s=0.3,
+                prompt_tokens=20,
+                completion_tokens=8,
+            )
         text = messages[-1].content.removeprefix("Ticket: ")
         label = self.truth[text]
-        if model == "bad" and int(text.split("#")[1]) % 3 == 0:
+        if model == "bad" and int(text.split("#")[1]) % 9 < 4:
             label = next(other for other in self.LABELS if other != label)
         return ChatReply(
             output=json.dumps({"label": label}),
@@ -53,8 +64,27 @@ class FakeChatClient:
         )
 
 
+class SearchLab:
+    """A RAG lab: the first line of the document is the only piece."""
+
+    def __init__(self) -> None:
+        self.bodies: list[dict[str, Any]] = []
+
+    def client(self) -> LabClient:
+        return LabClient(
+            {"rag": "http://rag-lab"}, transport=httpx.MockTransport(self.handle)
+        )
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        piece = body["raw_text"].splitlines()[0]
+        results = [{"query": query, "chunks": [piece]} for query in body["queries"]]
+        return httpx.Response(200, json={"collection": "kb", "results": results})
+
+
 class TicketDataset:
-    SIZE = 40
+    SIZE = 75
 
     @classmethod
     def write(cls, folder: Path) -> dict[str, str]:
@@ -179,7 +209,12 @@ class FakeModelDirectory:
     """
 
     def __init__(self) -> None:
+        # None: any name is fine. A list: only these models exist.
+        self.served: list[str] | None = None
         self.digests = {"good": "sha256:aaa", "bad": "sha256:bbb"}
+
+    async def models(self) -> list[str] | None:
+        return self.served
 
     async def model_providers(self) -> dict[str, str]:
         return {"good": "ollama", "bad": "ollama", "fast": "ollama"}
@@ -226,8 +261,11 @@ class FakeLabDirectory:
 class FakeGatewayAdmin:
     """The admin API of a gateway with Ollama (local) and Groq (remote)."""
 
+    hidden: ClassVar[set[str]] = set()
+
     def __init__(self) -> None:
         self.mode = "allowlist"
+        self.not_ready: set[str] = set()
         self.allowlist = ["api.groq.com"]
         self.keys: dict[str, str] = {}
         self.added: dict[str, str] = {}

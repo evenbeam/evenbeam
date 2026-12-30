@@ -13,6 +13,8 @@ class PromptText(BaseModel):
     # Python format fields name dataset fields, e.g. "Q: {question}".
     template: str = Field(min_length=1, max_length=20_000)
     note: str = Field(default="", max_length=2000)
+    # The newest version that the editor knew; None: do not compare.
+    known_version: int | None = Field(default=None, ge=0)
 
 
 class PromptCreate(PromptText):

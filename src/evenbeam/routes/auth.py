@@ -41,6 +41,7 @@ class AuthRoutes:
             ("/auth/logout", self.logout, "POST", None, 204),
             ("/me", self.me, "GET", MeResponse, 200),
             ("/me", self.change_profile, "PATCH", MeResponse, 200),
+            ("/me/tour-seen", self.tour_seen, "POST", None, 204),
             ("/me/password", self.change_password, "PUT", None, 204),
             ("/me/password-links", self.my_links, "GET", list[PasswordLinkRecord], 200),
             ("/me/password-links/cancel", self.cancel_link, "POST", None, 204),
@@ -82,6 +83,10 @@ class AuthRoutes:
         return self._policy.describe(
             await self._accounts.change_profile(principal, body)
         )
+
+    async def tour_seen(self, request: Request) -> None:
+        """The tour of the menus opened: it opens one time for each user."""
+        await self._accounts.tour_seen(await self._auth.principal(request))
 
     async def change_password(self, body: PasswordChange, request: Request) -> None:
         """The other sessions of the user end; this one stays."""

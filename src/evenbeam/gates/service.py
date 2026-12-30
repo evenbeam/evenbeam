@@ -3,11 +3,12 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.agents import RegistryService, Stage, VersionSpec
-from evenbeam.assets.refs import AssetRefs
+from evenbeam.assets.documents import FlowDocuments
+from evenbeam.assets.own_data import OwnData
 from evenbeam.audit import AuditLog
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
@@ -29,6 +30,7 @@ from evenbeam.projects import ProjectScope
 from evenbeam.runs import AnswerStore, RunFinisher, RunRequest, RunRunner, RunService
 
 from .changes import InputChanges
+from .first_live import FirstLiveCheck
 from .models import (
     GateComparison,
     GateFilter,
@@ -60,6 +62,7 @@ class GateService(RunFinisher):
     weights behind a name, the gate runs again.
     """
 
+    WORST_FIRST = ("ERROR", "FAIL", "NOT_ENOUGH_DATA")
     # Verdict of a gate run whose workflow failed before the gate node.
     ERROR = "ERROR"
     # A person stopped the run: no result, so an earlier verdict stays.
@@ -72,13 +75,13 @@ class GateService(RunFinisher):
         suites: SuiteStore,
         runs: RunService,
         runner: RunRunner,
-        settings: GateSettingsService | None = None,
+        settings: GateSettingsService,
         resolver: InputResolver | None = None,
     ) -> None:
         self._database = database
         self._scope = ProjectScope(policy)
         self._suites = suites
-        self._settings = settings or GateSettingsService(database, policy, suites)
+        self._settings = settings
         self._runs = runs
         self.resolver = resolver or InputResolver(None, suites)
         self._summarizer = GateSummarizer()
@@ -108,20 +111,28 @@ class GateService(RunFinisher):
             self._scope.check_open(f"agent '{agent_slug}'", agent.archived_at)
             version = await RegistryService.find_version(session, agent, number)
             baseline = await self._baseline(session, agent, version, request.baseline)
-            # The agent's settings change its own suite only.
-            if request.suite in ("", self._settings.suite_name(agent)):
-                suite = await self._settings.effective(session, agent)
-            else:
-                suite = await self._settings.library.load(
-                    session, project_id, request.suite
-                )
             candidate_spec = VersionSpec.model_validate(version.spec)
-            corpus = await self._corpus(session, project_id, candidate_spec)
+            suite = await self._settings.for_gate(
+                session, agent, request.suite, candidate_spec
+            )
+            baseline_spec = (
+                VersionSpec.model_validate(baseline.spec) if baseline else None
+            )
+            await self._settings.check_questions(
+                session, agent, suite, candidate_spec, baseline_spec
+            )
+            documents = await FlowDocuments.now(
+                session, project_id, candidate_spec.flow()
+            )
+            searched = dict(documents)
+            if baseline_spec is not None:
+                documents |= await FlowDocuments.now(
+                    session, project_id, baseline_spec.flow()
+                )
 
         suite_hash = self._suites.suite_hash(suite)
-        baseline_spec = VersionSpec.model_validate(baseline.spec) if baseline else None
         resolved = await self.resolver.resolve(
-            candidate_spec, baseline_spec, suite, corpus
+            candidate_spec, baseline_spec, suite, searched
         )
         resolved_hash = resolved.content_hash()
         if earlier is not None and (earlier.suite_hash, earlier.resolved_hash) != (
@@ -132,15 +143,17 @@ class GateService(RunFinisher):
                 "the dataset, the gate or a model changed since: old and new"
                 " answers do not mix. Start the gate again."
             )
-        if not request.force:
-            reused = await self._reusable(version, baseline, suite_hash, resolved_hash)
-            if reused is not None:
-                return reused
+        same = self._same_inputs(version, baseline, suite_hash, resolved_hash)
+        reused = await self._running(same)
+        if reused is None and not request.force:
+            reused = await self._reusable(same)
+        if reused is not None:
+            return reused
         changes = await self._changes(version.id, suite.ref, suite_hash, resolved)
 
         candidate_ref = RegistryService.ref(project_slug, agent_slug, number)
         workflow = SuiteCompiler(suite).compile(
-            candidate_ref, candidate_spec, baseline_spec
+            candidate_ref, candidate_spec, baseline_spec, documents
         )
         run_id = await self._runs.prepare(
             RunRequest(workflow=workflow),
@@ -149,40 +162,49 @@ class GateService(RunFinisher):
             earlier.run_id if earlier else None,
         )
         async with self._database.session() as session, session.begin():
-            row = GateRunRow(
-                agent_version_id=version.id,
-                baseline_version_id=baseline.id if baseline else None,
-                suite=suite.ref,
-                suite_hash=suite_hash,
-                run_id=run_id,
-                verdict=None,
-                resolved=resolved.model_dump(mode="json"),
-                resolved_hash=resolved_hash,
-                created_by=principal.user_id,
-                created_at=datetime.now(UTC),
-                trigger=trigger.value,
-                changes=(
-                    [change.model_dump() for change in changes]
-                    if changes is not None
-                    else None
-                ),
+            # Of two starts at the same time, the second joins the first.
+            await session.execute(
+                select(AgentRow.id).where(AgentRow.id == agent.id).with_for_update()
             )
-            session.add(row)
-            await session.flush()
-            AuditLog.add(
-                session,
-                principal.user_id,
-                "gate.run",
-                f"version:{candidate_ref}",
-                detail={
-                    "suite": suite.ref,
-                    "run_id": run_id,
-                    "trigger": trigger.value,
-                    **({"continues": earlier.id} if earlier else {}),
-                },
-                project_id=project_id,
-            )
-            record = await self._record(session, row)
+            twin = await session.scalar(self._running_query(same))
+            if twin is None:
+                row = GateRunRow(
+                    agent_version_id=version.id,
+                    baseline_version_id=baseline.id if baseline else None,
+                    suite=suite.ref,
+                    suite_hash=suite_hash,
+                    run_id=run_id,
+                    verdict=None,
+                    resolved=resolved.model_dump(mode="json"),
+                    resolved_hash=resolved_hash,
+                    created_by=principal.user_id,
+                    created_at=datetime.now(UTC),
+                    trigger=trigger.value,
+                    changes=(
+                        [change.model_dump() for change in changes]
+                        if changes is not None
+                        else None
+                    ),
+                )
+                session.add(row)
+                await session.flush()
+                AuditLog.add(
+                    session,
+                    principal.user_id,
+                    "gate.run",
+                    f"version:{candidate_ref}",
+                    detail={
+                        "suite": suite.ref,
+                        "run_id": run_id,
+                        "trigger": trigger.value,
+                        **({"continues": earlier.id} if earlier else {}),
+                    },
+                    project_id=project_id,
+                )
+                record = await self._record(session, row)
+        if twin is not None:
+            await self._runs.runner.stop(run_id, "the same gate runs already")
+            return await self.get(principal, twin.id)
         await self._runs.launch(run_id)
         return record
 
@@ -234,10 +256,10 @@ class GateService(RunFinisher):
             )
             agent = await RegistryService.find_agent(session, row, agent_slug)
             version = await RegistryService.find_version(session, agent, number)
-            suite = await self._settings.effective(session, agent)
             spec = VersionSpec.model_validate(version.spec)
-            corpus = await self._corpus(session, row.id, spec)
-        resolved = await self.resolver.resolve(spec, None, suite, corpus)
+            suite = await self._settings.for_gate(session, agent, spec=spec)
+            documents = await FlowDocuments.now(session, row.id, spec.flow())
+        resolved = await self.resolver.resolve(spec, None, suite, documents)
         suite_hash = self._suites.suite_hash(suite)
         changes = await self._changes(version.id, suite.ref, suite_hash, resolved)
         return suite.ref, changes
@@ -253,8 +275,33 @@ class GateService(RunFinisher):
             stopped = run is not None and run.status == RunStatus.STOPPED.value
             row.verdict = self.STOPPED if stopped else self.verdict_of(result)
             summary = self._summarizer.summarize(result)
+            if summary is not None and not stopped:
+                await self._add_first_live(session, row, summary)
             row.summary = summary.model_dump(mode="json") if summary else None
             logger.info("gate run %s: %s", row.id, row.verdict)
+
+    async def _add_first_live(
+        self, session: AsyncSession, row: GateRunRow, summary: GateSummary
+    ) -> None:
+        """One more check, on the answers that the gate has already."""
+        version = await session.get_one(AgentVersionRow, row.agent_version_id)
+        agent = await session.get_one(AgentRow, version.agent_id)
+        try:
+            suite = await self._settings.for_gate(
+                session, agent, row.suite.split("@")[0]
+            )
+        except (InvalidInputError, NotFoundError):
+            return
+        if self._suites.suite_hash(suite) != row.suite_hash:
+            return  # the gate changed while it ran: its PASS opens no door
+        check = await FirstLiveCheck().check(session, row, suite)
+        if check is None:
+            return
+        summary.checks.append(GateSummarizer.check(check))
+        verdicts = {row.verdict, check.verdict.value}
+        row.verdict = next(
+            (name for name in self.WORST_FIRST if name in verdicts), row.verdict
+        )
 
     @classmethod
     def verdict_of(cls, result: RunResult | None) -> str:
@@ -279,7 +326,7 @@ class GateService(RunFinisher):
                 .where(GateRunRow.agent_version_id == version.id)
                 .order_by(GateRunRow.created_at.desc(), GateRunRow.id.desc())
             )
-            return [await self._record(session, row) for row in rows]
+            return await self._records(session, list(rows))
 
     async def page(
         self,
@@ -314,7 +361,7 @@ class GateService(RunFinisher):
                 .offset(offset)
                 .limit(limit)
             )
-            gates = [await self._record(session, row) for row in rows.all()]
+            gates = await self._records(session, list(rows))
         return GatePage(gates=gates, total=total or 0)
 
     @staticmethod
@@ -361,9 +408,29 @@ class GateService(RunFinisher):
                 raise NotFoundError(f"gate run {gate_id} does not exist")
             await self._require_read(session, principal, row)
             record = await self._record(session, row)
+            record.tries = await self._tries(session, row)
         if record.run_id is not None:
             record.usage = (await self._runs.get(record.run_id)).usage
         return record
+
+    @staticmethod
+    async def _tries(session: AsyncSession, row: GateRunRow) -> int:
+        version = await session.get_one(AgentVersionRow, row.agent_version_id)
+        questions = GateRunRow.resolved["dataset_sha256"].as_string()
+        mine = (row.resolved or {}).get("dataset_sha256")
+        if mine is None:
+            return 1
+        count = await session.scalar(
+            select(func.count(func.distinct(GateRunRow.agent_version_id)))
+            .join(AgentVersionRow, AgentVersionRow.id == GateRunRow.agent_version_id)
+            .where(
+                AgentVersionRow.agent_id == version.agent_id,
+                questions == mine,
+                GateRunRow.id <= row.id,
+                GateRunRow.verdict.in_(["PASS", "FAIL", "NOT_ENOUGH_DATA"]),
+            )
+        )
+        return max(1, count or 0)
 
     async def compare(
         self, principal: Principal, a_id: int, b_id: int
@@ -392,6 +459,10 @@ class GateService(RunFinisher):
                 f"The gates ran different suites ({a.suite}, {b.suite}): "
                 "their numbers are not comparable."
             )
+        elif self._questions_of(a) != self._questions_of(b):
+            warning = (
+                "The gates asked different questions: their numbers are not comparable."
+            )
         resolved = [
             (
                 {"resolved": record.resolved.model_dump(mode="json")}
@@ -408,6 +479,10 @@ class GateService(RunFinisher):
             metrics=metrics,
             warning=warning,
         )
+
+    @staticmethod
+    def _questions_of(record: GateRunRecord) -> str | None:
+        return record.resolved.dataset_sha256 if record.resolved else None
 
     @classmethod
     def _spec_diff(cls, a: dict, b: dict, prefix: str = "") -> list[SpecDiff]:
@@ -474,26 +549,46 @@ class GateService(RunFinisher):
             raise ConflictError("a version cannot be its own baseline")
         return row
 
-    async def _reusable(
-        self,
+    @staticmethod
+    def _same_inputs(
         version: AgentVersionRow,
         baseline: AgentVersionRow | None,
         suite_hash: str,
         resolved_hash: str,
-    ) -> GateRunRecord | None:
-        same_baseline = (
-            GateRunRow.baseline_version_id == baseline.id
-            if baseline is not None
-            else GateRunRow.baseline_version_id.is_(None)
+    ) -> list[ColumnElement[bool]]:
+        """The gates that ask the same thing."""
+        return [
+            GateRunRow.agent_version_id == version.id,
+            GateRunRow.baseline_version_id.is_not_distinct_from(
+                baseline.id if baseline is not None else None
+            ),
+            GateRunRow.suite_hash == suite_hash,
+            GateRunRow.resolved_hash == resolved_hash,
+        ]
+
+    @staticmethod
+    def _running_query(same: list[ColumnElement[bool]]) -> Select:
+        return (
+            select(GateRunRow)
+            .where(*same, GateRunRow.verdict.is_(None))
+            .order_by(GateRunRow.id)
+            .limit(1)
         )
+
+    async def _running(self, same: list[ColumnElement[bool]]) -> GateRunRecord | None:
+        async with self._database.session() as session:
+            row = await session.scalar(self._running_query(same))
+            if row is None:
+                return None
+            record = await self._record(session, row)
+            return record.model_copy(update={"reused": True})
+
+    async def _reusable(self, same: list[ColumnElement[bool]]) -> GateRunRecord | None:
         async with self._database.session() as session:
             row = await session.scalar(
                 select(GateRunRow)
                 .where(
-                    GateRunRow.agent_version_id == version.id,
-                    same_baseline,
-                    GateRunRow.suite_hash == suite_hash,
-                    GateRunRow.resolved_hash == resolved_hash,
+                    *same,
                     GateRunRow.verdict.is_not(None),
                     GateRunRow.verdict.not_in([self.ERROR, self.STOPPED]),
                 )
@@ -514,47 +609,118 @@ class GateService(RunFinisher):
             .where(AgentVersionRow.id == version_id)
         )
 
-    async def _ref(self, session: AsyncSession, version_id: int | None) -> str | None:
-        if version_id is None:
-            return None
-        row = await session.execute(
-            select(ProjectRow.slug, AgentRow.slug, AgentVersionRow.number)
-            .join(AgentRow, AgentRow.project_id == ProjectRow.id)
-            .join(AgentVersionRow, AgentVersionRow.agent_id == AgentRow.id)
-            .where(AgentVersionRow.id == version_id)
+    @staticmethod
+    async def _refs(session: AsyncSession, version_ids: set[int]) -> dict[int, str]:
+        rows = await session.execute(
+            select(
+                AgentVersionRow.id,
+                ProjectRow.slug,
+                AgentRow.slug,
+                AgentVersionRow.number,
+            )
+            .join(AgentRow, AgentRow.id == AgentVersionRow.agent_id)
+            .join(ProjectRow, ProjectRow.id == AgentRow.project_id)
+            .where(AgentVersionRow.id.in_(version_ids))
         )
-        project, agent, number = row.one()
-        return RegistryService.ref(project, agent, number)
+        return {
+            version_id: RegistryService.ref(project, agent, number)
+            for version_id, project, agent, number in rows.tuples()
+        }
 
     async def latest(
         self, session: AsyncSession, version_id: int
     ) -> GateRunRecord | None:
-        """The newest gate run of a version, finished or running."""
+        """The newest gate run of a version on the agent's own questions,
+        finished or running."""
         row = await session.scalar(
             select(GateRunRow)
-            .where(GateRunRow.agent_version_id == version_id)
+            .where(GateRunRow.agent_version_id == version_id, OwnData.of_gate())
             .order_by(GateRunRow.created_at.desc(), GateRunRow.id.desc())
             .limit(1)
         )
         return await self._record(session, row) if row else None
 
+    async def latest_of(
+        self, session: AsyncSession, version_ids: list[int]
+    ) -> dict[int, GateRunRecord]:
+        """``latest`` for many versions with a fixed number of queries."""
+        newest = (
+            select(func.max(GateRunRow.id))
+            .where(GateRunRow.agent_version_id.in_(version_ids), OwnData.of_gate())
+            .group_by(GateRunRow.agent_version_id)
+        )
+        rows = list(
+            await session.scalars(select(GateRunRow).where(GateRunRow.id.in_(newest)))
+        )
+        records = await self._records(session, rows)
+        return {
+            row.agent_version_id: record
+            for row, record in zip(rows, records, strict=True)
+        }
+
     async def _record(self, session: AsyncSession, row: GateRunRow) -> GateRunRecord:
-        creator = await session.get(UserRow, row.created_by) if row.created_by else None
+        [record] = await self._records(session, [row])
+        return record
+
+    async def _records(
+        self, session: AsyncSession, rows: list[GateRunRow]
+    ) -> list[GateRunRecord]:
+        """The records of many gates; the number of queries does not grow
+        with the number of gates."""
+        if not rows:
+            return []
+        versions = {row.agent_version_id for row in rows}
+        versions |= {row.baseline_version_id for row in rows if row.baseline_version_id}
+        refs = await self._refs(session, versions)
+        people = {row.created_by for row in rows if row.created_by}
+        names = dict(
+            (
+                await session.execute(
+                    select(UserRow.id, UserRow.username).where(UserRow.id.in_(people))
+                )
+            )
+            .tuples()
+            .all()
+        )
+        own = set(
+            await session.scalars(
+                select(GateRunRow.id).where(
+                    GateRunRow.id.in_([row.id for row in rows]), OwnData.of_gate()
+                )
+            )
+        )
+        broken = [
+            row.run_id
+            for row in rows
+            if row.run_id and row.verdict in (self.ERROR, self.STOPPED)
+        ]
+        kept = await AnswerStore.counts(session, broken)
+        return [self._as_record(row, refs, names, own, kept) for row in rows]
+
+    @staticmethod
+    def _as_record(
+        row: GateRunRow,
+        refs: dict[int, str],
+        names: dict[int, str],
+        own: set[int],
+        kept: dict[str, int],
+    ) -> GateRunRecord:
         return GateRunRecord(
             id=row.id,
-            version=await self._ref(session, row.agent_version_id),
-            baseline=await self._ref(session, row.baseline_version_id),
+            version=refs[row.agent_version_id],
+            baseline=refs.get(row.baseline_version_id or 0),
             suite=row.suite,
             suite_hash=row.suite_hash,
             run_id=row.run_id,
             verdict=row.verdict,
-            created_by=creator.username if creator else None,
+            created_by=names.get(row.created_by or 0),
             created_at=row.created_at,
             summary=GateSummary.model_validate(row.summary) if row.summary else None,
             resolved=(
                 ResolvedInputs.model_validate(row.resolved) if row.resolved else None
             ),
-            can_continue=await self._can_continue(session, row),
+            can_continue=row.id in own and row.run_id in kept,
+            own_data=row.id in own,
             trigger=GateTrigger(row.trigger or GateTrigger.MANUAL.value),
             changes=(
                 [InputChange.model_validate(item) for item in row.changes]
@@ -563,23 +729,9 @@ class GateService(RunFinisher):
             ),
         )
 
-    @staticmethod
-    async def _corpus(
-        session: AsyncSession, project_id: int, spec: VersionSpec
-    ) -> str | None:
-        """The corpus version that the spec means now (a named corpus)."""
-        if spec.corpus_ref is None:
-            return None
-        sha256 = await AssetRefs.sha256(session, project_id, "corpus", spec.corpus_ref)
-        if sha256 is None:
-            raise InvalidInputError(
-                f"corpus_ref {spec.corpus_ref}: the project has no such corpus"
-            )
-        return sha256
-
     async def last_gate(self, version_id: int, suite_ref: str) -> GateRunRow | None:
         """The last gate of the version with a suite of the same name (any
-        version of the suite file), with resolved inputs."""
+        version of the suite file), on the agent's own questions."""
         name = suite_ref.split("@")[0]
         async with self._database.session() as session:
             return await session.scalar(
@@ -587,7 +739,7 @@ class GateService(RunFinisher):
                 .where(
                     GateRunRow.agent_version_id == version_id,
                     GateRunRow.suite.startswith(f"{name}@"),
-                    GateRunRow.resolved.is_not(None),
+                    OwnData.of_gate(),
                     # A stopped gate did not check these inputs.
                     func.coalesce(GateRunRow.verdict, "") != self.STOPPED,
                 )

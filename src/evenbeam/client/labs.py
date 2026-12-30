@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 import httpx
 
 from .errors import LabCallError
+from .lab_space import LabSpace
 
 
 class LabClient:
@@ -48,7 +49,9 @@ class LabClient:
         if lab not in self._urls:
             raise LabCallError(lab, path, "unknown lab")
         try:
-            response = await self._client.post(self._urls[lab] + path, **content)
+            response = await self._client.post(
+                self._urls[lab] + path, headers=LabSpace.headers(), **content
+            )
         except httpx.HTTPError as error:
             raise LabCallError(lab, path, f"{type(error).__name__}: {error}") from error
         if response.is_error:

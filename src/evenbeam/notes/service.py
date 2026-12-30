@@ -17,6 +17,7 @@ from evenbeam.errors import ForbiddenError, NotFoundError
 from evenbeam.projects import ProjectScope
 
 from .models import NoteChange, NoteCreate, NoteRecord, NoteTarget
+from .targets import NoteTargets
 
 
 class NoteService:
@@ -72,6 +73,7 @@ class NoteService:
     ) -> NoteRecord:
         async with self._database.session() as session, session.begin():
             row = await self._scope.require(session, principal, project, self.WRITE)
+            await NoteTargets.check(session, row.id, body.target_kind, body.target)
             note = NoteRow(
                 project_id=row.id,
                 target_kind=body.target_kind.value,

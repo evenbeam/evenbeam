@@ -207,15 +207,15 @@ scorer: {name: contains}
 checks:
   match: {min_ci_lower: 0.70}       # lower bound of the confidence interval
   latency: {p95_max_s: 10}
-  vs_baseline: {margin: 0.05, alpha: 0.05}  # at most 5 points worse than the baseline
+  vs_baseline: {margin: 0.05, alpha: 0.025}  # at most 5 points worse than the baseline
 ```
 
 | Suite | Agent type | Dataset |
 |---|---|---|
-| `extraction` | `extraction` | 40 items |
-| `rag` | `rag` | 40 items |
-| `chat` | `chat` | 40 items |
-| `code` | `code` | 50 Python snippets: 34 with security issues on 36 known lines, 16 clean |
+| `extraction` | `extraction` | 75 items |
+| `rag` | `rag` | 75 items |
+| `chat` | `chat` | 75 items |
+| `code` | `code` | 60 Python snippets: 39 with security issues on 41 known lines, 21 clean |
 
 `scripts/build_suite_data.py` makes the datasets from a fixed seed. `scripts/make_code_suite.py` makes the `code` dataset.
 
@@ -226,7 +226,7 @@ checks:
 
 A failed review names no line, so its lines count as missed. bandit, pylint and the AST check run in each review, so the rates measure the whole reviewer, not the model alone. The suite has no baseline comparison.
 
-**Comparison with the baseline.** `vs_baseline` is a non-inferiority test on the same items. For each metric, the studio calculates the difference p_candidate − p_baseline and its one-sided lower bound at level 1 − alpha (Newcombe's paired score interval). The check passes when the lower bound is at least −margin. It fails when the observed difference is −margin or worse. When the observed difference is better than −margin but the interval is too wide, the result is `NOT_ENOUGH_DATA`, and `n_needed` gives the approximate number of items that is enough. Each metric must pass (intersection-union), so there is no multiplicity correction.
+**Comparison with the baseline.** `vs_baseline` is a non-inferiority test on the same items. For each metric, the studio calculates the difference p_candidate − p_baseline and its one-sided lower bound at level 1 − alpha (alpha is 2.5%, like the low end of a rate) (Newcombe's paired score interval). The check passes when the lower bound is at least −margin. It fails when the observed difference is −margin or worse. When the observed difference is better than −margin but the interval is too wide, the result is `NOT_ENOUGH_DATA`, and `n_needed` gives the approximate number of items that is enough. Each metric must pass (intersection-union), so there is no multiplicity correction.
 
 The studio compiles a suite into a normal workflow and runs it. The gate node of the workflow gives the verdict:
 
@@ -240,9 +240,34 @@ The studio compiles a suite into a normal workflow and runs it. The gate node of
 
 The suite hash includes the bytes of the dataset. Thus a change to the data runs the gate again.
 
-**Gate settings of an agent.** A lead can give an agent its own suite, an uploaded dataset version and stricter thresholds (`PUT {agent}/gate-settings`). A threshold can only go up, and a p95 limit only down; a looser value gets HTTP 422. An uploaded dataset must have the fields of the suite. The suite hash then includes the sha256 of the uploaded version and the changed thresholds, so a gate after a change does not reuse an earlier result.
+**A gate asks the agent's own questions.** The gate settings name a dataset of the project. Without one, no gate starts: a result on other data tells nothing about the agent. The dataset in the suite file only shows the format. With fewer rows than `min_n`, the verdict is `NOT_ENOUGH_DATA`; the agent page tells this before the gate.
 
-**Datasets and prompts of a project.** Uploads are immutable: every change is a new version, stored once under its sha256 in `STUDIO_UPLOADS_DIR`. A JSONL dataset is UTF-8, at most 10 MB and 20,000 rows, one JSON object per line; a corpus is a PDF or a text file of at most 10 MB.
+**Gate settings of an agent.** A lead can give an agent its own suite, its dataset and stricter thresholds (`PUT {agent}/gate-settings`). A threshold can only go up, and a p95 limit only down; a looser value gets HTTP 422. An uploaded dataset must have the fields of the suite. The suite hash then includes the sha256 of the uploaded version and the changed thresholds, so a gate after a change does not reuse an earlier result.
+
+**Steps of an agent.** A version can have steps before its answer. Each step gives an output with its name, and a later step uses it in braces:
+
+```yaml
+model: groq-gpt-oss-120b
+prompt: {name: reply, template: "Rule: {rule}\nQuestion: {question}"}
+steps:
+  - {kind: search, name: found, corpus_ref: refund-rules, chunk_size: 300, top_k: 2}
+  - {kind: model, name: rule, model: "llama3.2:3b", template: "{question}\n{found}\nWrite the rule that fits."}
+```
+
+The gate sends each question through all steps. Only the last answer decides. The time of an answer is the time of all steps, and each model call counts in the daily limit. The gate also gives the errors and the time of each step. If the dataset has the field `expected_source` (a phrase that only the right piece has), the gate tells how many wrong answers come from the search. A step cannot use this field. A version with `corpus_ref` and without `steps` searches its documents one time; the prompt uses the result as `{context}`.
+
+**Live address.** `POST /api/v1/live/{project}/{agent}` asks the live version:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/live/support/refund-bot \
+  -H "Authorization: Bearer $EVENBEAM_KEY" -H "Content-Type: application/json" \
+  -d '{"question": "Can I return it after 12 days?"}'
+# {"answer": "Yes.", "version": "support/refund-bot@v4"}
+```
+
+Use an API key of the project with the role `viewer`. The address searches the documents of the last PASS. A new document version thus reaches users only after a gate. The answer is 409 when no version is live, 429 at the daily limit of the project, 502 when a step failed and 503 when a provider does not answer. The studio stores the time and the result of each call for 30 days, and no text.
+
+**Datasets and prompts of a project.** Uploads are immutable: every change is a new version, stored once under its sha256 in `STUDIO_UPLOADS_DIR`. A JSONL dataset is UTF-8, at most 10 MB and 20,000 rows, one JSON object per line; a corpus is a PDF, a Word document (`.docx`) or a text file of at most 10 MB. Of a Word document the studio stores only the text.
 
 **Datasets and corpora by name.** A version can name its corpus (`corpus_ref: hr-handbook`), and the gate settings can name a dataset (`dataset: refund-golden`). The gate then reads the official version of that asset, else its latest version, and writes its sha256 in `resolved`. A sha256 in `corpus_ref` always reads that one version.
 
@@ -396,12 +421,14 @@ All paths start with `/api/v1`. `{agent}` is `/agents/{agent}?project=<project>`
 | `GET /prompts/{id}/diff?base=&head=` | signed in | Line diff of the system text and the template of two versions. |
 | `GET /prompts/in-use` | `version.read` | The prompts in the specs of agent versions. |
 | `GET, PUT {agent}/gate-settings` | `agent.read` / `agent.update` | The suite, dataset version and stricter thresholds of the agent's gates. The dataset must be in the agent's project. |
-| `GET, POST {agent}/datasets` | `agent.read` / `agent.update` | Each dataset version that the agent's gates read (sha256, rows, gates, last verdict). `POST` copies the suite's dataset into a new dataset of the project, and the gates use it. |
+| `GET {agent}/datasets` | `agent.read` | Each dataset version that the agent's gates read (sha256, rows, gates, last verdict), and the number of rows that a verdict needs. |
 | `GET, POST /imports`, `GET /imports/{id}` | `asset.read` / `asset.write` | Trace imports. `POST` is a multipart upload (`format`, `file`). |
 | `PUT /imports/{id}/mapping`, `GET /imports/{id}/candidates?status=` | `asset.write` / `asset.read` | Map the fields; list the candidate rows. |
 | `PATCH /candidates/{id}`, `POST /imports/{id}/accept` | `asset.write` | Edit or reject a candidate; accept candidates into a dataset as one new version. |
 | `GET /observability` | signed in | Latency p50/p95/p99, TTFT, tokens and rejections per key and model, from the gateway metrics. |
-| `POST /runs`, `GET /runs?workflow_id=`, `GET /runs/{id}` | `run.create` / `run.read` | Workflow runs. A run with `workflow_version_id` belongs to that saved workflow version; the workflow must be the same as the version. A run with a node of a lab that the deployment does not run gets 422 before it starts. `GET /runs/{id}` gives `usage`: tokens per model (generate nodes and the RAG judge) and the cost. |
+| `POST /runs`, `GET /runs?workflow_id=`, `GET /runs/{id}` | `run.create` / `run.read` | Workflow runs. A run with `workflow_version_id` belongs to that saved workflow version; the workflow must be the same as the version. A run with a node of a lab that the deployment does not run gets 422 before it starts. `GET /runs/{id}` gives `usage`: tokens per model (generate and agent_flow nodes and the RAG judge) and the cost. |
+| `POST /live/{project}/{agent}`, `GET .../use` | `agent.ask` / `agent.read` | A question to the live version, and the answers, errors and p95 of today. |
+| `POST /projects/{slug}/try-flow` | `run.create` | One question through a flow that is not saved yet, with the output of each step. |
 | `GET /runs/{id}/version-spec` | `run.read` | An agent version spec from the model, prompt and RAG nodes of a run. `missing` names the parts that the run does not have; `choices` lists the values of a grid. |
 | `GET /runs/compare?a=&b=` | `run.read` | Two runs side by side: config differences of the nodes with the same id, rates with interval and n, latency p50/p95 with n, TTFT p50/p95 and tokens per second, gate verdicts and lab numbers. |
 | `GET, POST /workflows`, `GET /workflows/{id}` | signed in / `run.create` | Saved Studio workflows with their versions. |

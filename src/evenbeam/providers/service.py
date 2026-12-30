@@ -12,13 +12,21 @@ from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.client.gateway import GatewayChatClient
 from evenbeam.db import Database
 from evenbeam.db.tables import (
+    AgentRow,
+    AgentVersionRow,
     ProjectRow,
     ProviderLimitRow,
     ProviderPriceRow,
     ProviderProjectRow,
     TeamRow,
 )
-from evenbeam.errors import ConflictError, ForbiddenError, NotFoundError, StudioError
+from evenbeam.errors import (
+    ConflictError,
+    ForbiddenError,
+    InvalidInputError,
+    NotFoundError,
+    StudioError,
+)
 from evenbeam.projects import ProjectScope
 from evenbeam.runs import RunUsage
 
@@ -103,6 +111,9 @@ class ProviderService:
 
     async def remove_provider(self, principal: Principal, name: str) -> ProviderReport:
         self._policy.require(principal, self.PERMISSION)
+        await self._model_providers()
+        for model in sorted(m for m, p in self._providers.items() if p == name):
+            await self._refuse_live(model)
         report = await self.admin.remove_provider(name)
         await self._changed(principal, "provider.remove", f"provider:{name}")
         return report
@@ -127,9 +138,33 @@ class ProviderService:
 
     async def remove_model(self, principal: Principal, name: str) -> ProviderReport:
         self._policy.require(principal, self.PERMISSION)
+        await self._refuse_live(name)
         report = await self.admin.remove_model(name)
         await self._changed(principal, "model.remove", f"model:{name}")
         return report
+
+    async def _refuse_live(self, model: str) -> None:
+        if users := await self._live_with(model):
+            raise ConflictError(
+                f"live agents use '{model}': {', '.join(users)}. Give them another"
+                " model first"
+            )
+
+    async def _live_with(self, model: str) -> list[str]:
+        """The live agents that ask ``model``."""
+        async with self._database.session() as session:
+            rows = await session.execute(
+                select(ProjectRow.slug, AgentRow.slug, AgentVersionRow.spec)
+                .join(AgentRow, AgentRow.project_id == ProjectRow.id)
+                .join(AgentVersionRow, AgentVersionRow.agent_id == AgentRow.id)
+                .where(AgentVersionRow.stage == "production")
+                .order_by(ProjectRow.slug, AgentRow.slug)
+            )
+            return [
+                f"{project}/{agent}"
+                for project, agent, spec in rows.tuples()
+                if model in (spec.get("model"), spec.get("judge"))
+            ]
 
     async def ollama(self, principal: Principal) -> OllamaReport:
         self._policy.require(principal, self.PERMISSION)
@@ -270,6 +305,7 @@ class ProviderService:
         may not use. Audit: provider.denied."""
         if not models:
             return
+        await self._refuse_hidden(models)
         async with self._database.session() as session:
             limited = await self._limited(session)
             if not limited:
@@ -388,6 +424,31 @@ class ProviderService:
             total = (total or 0.0) + model.cost
         usage.cost = total
         return usage
+
+    async def _refuse_hidden(self, models: set[str]) -> None:
+        """A model that the app does not show does not exist for a person."""
+        away = await self._away()
+        providers = await self._model_providers()
+        if gone := sorted(name for name in models if providers.get(name) in away):
+            raise InvalidInputError(f"there is no model '{gone[0]}'")
+
+    async def model_names(self) -> set[str] | None:
+        """The models that an agent can use now; None: the gateway does not
+        answer. A model of a hidden provider is not one of them."""
+        served = await self.gateway.models()
+        return None if served is None else set(await self.visible(served))
+
+    async def visible(self, models: list[str]) -> list[str]:
+        """``models`` without those of a provider that the app hides or that
+        cannot answer now."""
+        away = await self._away()
+        away |= self.admin.not_ready
+        providers = await self._model_providers()
+        return [name for name in models if providers.get(name) not in away]
+
+    async def _away(self) -> set[str]:
+        await self._local_providers()
+        return set(self.admin.hidden)
 
     async def places(self, models: list[str]) -> list[ModelPlace]:
         """The provider of each model, and whether it is a local one."""

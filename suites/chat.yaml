@@ -1,7 +1,7 @@
 # Gate profile for conversational agents with a policy decision.
 name: chat
 version: "1"
-description: Refund questions under a fixed policy. Answer yes or no, the same way each time.
+description: Your own questions with a short expected answer, the same way each time.
 dataset:
   path: suites/chat.jsonl
   expected_field: label
@@ -12,4 +12,4 @@ checks:
   match: {min_ci_lower: 0.70}
   determinism: {min_ci_lower: 0.80}
   latency: {p95_max_s: 10}
-  vs_baseline: {margin: 0.05, alpha: 0.05}
+  vs_baseline: {margin: 0.05, alpha: 0.025}

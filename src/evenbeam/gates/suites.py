@@ -53,19 +53,10 @@ class SuiteStore:
 
     @staticmethod
     def required_fields(suite: Suite) -> list[str]:
-        fields = list(suite.dataset.fields)
+        fields = list(suite.dataset.inputs)
         if suite.dataset.expected_field:
             fields.append(suite.dataset.expected_field)
         return fields
-
-    def dataset_file(self, suite: Suite) -> tuple[bytes, str] | None:
-        """The bytes and the file name of the suite's own dataset in git;
-        None when the file is missing."""
-        root = self._datasets.resolve()
-        dataset = (root / suite.dataset.path).resolve()
-        if dataset.is_relative_to(root) and dataset.is_file():
-            return dataset.read_bytes(), dataset.name
-        return None
 
     def dataset_sha256(self, suite: Suite) -> str | None:
         """sha256 of the dataset of a suite: the uploaded version, or the
@@ -84,6 +75,8 @@ class SuiteStore:
         sha256; a suite file by its bytes."""
         digest = hashlib.sha256()
         data = suite.model_dump(mode="json")
+        # It comes from the version, which has a hash of its own.
+        data["dataset"].pop("asks")
         if data["dataset"].get("sha256") is None:
             # Hashes of suites without uploads stay as they were.
             data["dataset"].pop("sha256", None)
@@ -112,13 +105,17 @@ class SuiteCompiler:
         self._suite = suite
         self._nodes: list[WorkflowNode] = []
         self._edges: list[WorkflowEdge] = []
+        self._documents: dict[str, str] = {}
 
     def compile(
         self,
         candidate_ref: str,
         candidate: VersionSpec,
         baseline: VersionSpec | None = None,
+        documents: dict[str, str] | None = None,
     ) -> Workflow:
+        """``documents``: the sha256 of each corpus that the versions name."""
+        self._documents = documents or {}
         suite = self._suite
         checks = suite.checks
         thresholds: dict[str, float] = {}
@@ -130,7 +127,10 @@ class SuiteCompiler:
                 "path": suite.dataset.path,
                 "sha256": suite.dataset.sha256,
                 "expected_field": suite.dataset.expected_field,
-                "fields": suite.dataset.fields,
+                "fields": suite.dataset.inputs,
+                "extra_fields": True,
+                "distinct": True,
+                "needs_expected": suite.needs_expected,
             },
         )
         self._branch("candidate", candidate)
@@ -226,7 +226,35 @@ class SuiteCompiler:
 
     def _branch(self, prefix: str, spec: VersionSpec) -> None:
         suite = self._suite
-        params = spec.params
+        if suite.review or spec.flow().single:
+            self._one_call(prefix, spec)
+        else:
+            self._node(
+                f"{prefix}_generate",
+                "agent_flow",
+                {
+                    "flow": spec.flow().pinned(self._documents).model_dump(mode="json"),
+                    "reruns": suite.reruns,
+                    "concurrency": suite.concurrency,
+                },
+            )
+            self._edge("dataset.dataset", f"{prefix}_generate.dataset")
+        if suite.review:
+            self._node(f"{prefix}_findings", "findings_scorer", {})
+            self._edge(
+                f"{prefix}_generate.predictions", f"{prefix}_findings.predictions"
+            )
+        if suite.scorer is not None:
+            self._node(
+                f"{prefix}_match",
+                "match_scorer",
+                {"name": "match", "scorer": suite.scorer.model_dump()},
+            )
+            self._edge(f"{prefix}_generate.predictions", f"{prefix}_match.predictions")
+
+    def _one_call(self, prefix: str, spec: VersionSpec) -> None:
+        """An agent with one model: its call is three nodes of the canvas."""
+        suite, params = self._suite, spec.params
         self._node(
             f"{prefix}_model",
             "model_ref",
@@ -255,18 +283,6 @@ class SuiteCompiler:
         self._edge("dataset.dataset", f"{prefix}_generate.dataset")
         self._edge(f"{prefix}_model.model", f"{prefix}_generate.model")
         self._edge(f"{prefix}_prompt.prompt", f"{prefix}_generate.prompt")
-        if suite.review:
-            self._node(f"{prefix}_findings", "findings_scorer", {})
-            self._edge(
-                f"{prefix}_generate.predictions", f"{prefix}_findings.predictions"
-            )
-        if suite.scorer is not None:
-            self._node(
-                f"{prefix}_match",
-                "match_scorer",
-                {"name": "match", "scorer": suite.scorer.model_dump()},
-            )
-            self._edge(f"{prefix}_generate.predictions", f"{prefix}_match.predictions")
 
     def _node(self, node_id: str, node_type: str, config: dict) -> None:
         self._nodes.append(WorkflowNode(id=node_id, type=node_type, config=config))

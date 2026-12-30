@@ -44,7 +44,7 @@ class ContinueSetup:
             if node["answered"] == answers:
                 break
             time.sleep(0.05)
-        assert (node["answered"], node["total"]) == (answers, 40)
+        assert (node["answered"], node["total"]) == (answers, 75)
         assert node["last_answer_at"]
         gates.admin.post(f"/api/v1/runs/{gate['run_id']}/stop")
         gates.admin.portal.call(gates.studio.runs.wait_idle)
@@ -64,14 +64,13 @@ class TestContinue(ContinueSetup):
         gates.admin.portal.call(gates.studio.runs.wait_idle)
         after = gates.admin.get(f"/api/v1/gates/{response.json()['id']}").json()
         assert after["verdict"] == "PASS"
-        assert after["summary"]["rates"][0]["n"] == 40
-        assert gates.models.calls - before == 28
+        assert after["summary"]["rates"][0]["n"] == 75
+        assert gates.models.calls - before == 63
         assert after["can_continue"] is False
 
     def test_changed_dataset_needs_a_new_start(self, gates, tmp_path):
         gate, _ = self.stopped(gates, answers=3)
-        with (tmp_path / "tickets.jsonl").open("a", encoding="utf-8") as data:
-            data.write('{"id": "extra", "text": "ticket #40", "label": "refund"}\n')
+        gates.add_question(tmp_path, "ticket #75", "refund")
         response = gates.admin.post(f"/api/v1/gates/{gate['id']}/continue")
         assert response.status_code == 409
         assert "do not mix" in response.text
@@ -151,14 +150,14 @@ class TestContinueRun(ContinueSetup):
         after = gates.admin.get(f"/api/v1/runs/{response.json()['run_id']}").json()
         assert (after["status"], after["can_continue"]) == ("succeeded", False)
         rows = next(node for node in after["nodes"] if node["node_id"] == "ask")
-        assert len(rows["outputs"]["predictions"]["rows"]) == 40
-        assert gates.models.calls - before == 28
+        assert len(rows["outputs"]["predictions"]["rows"]) == 75
+        assert gates.models.calls - before == 63
         assert gates.admin.post(path.replace(run["id"], after["id"])).status_code == 409
 
     def test_a_changed_dataset_needs_a_new_run(self, gates, tmp_path):
         run, _ = self.stopped_run(gates, answers=3)
         with (tmp_path / "tickets.jsonl").open("a", encoding="utf-8") as data:
-            data.write('{"id": "extra", "text": "ticket #40", "label": "refund"}\n')
+            data.write('{"id": "extra", "text": "ticket #75", "label": "refund"}\n')
         response = gates.admin.post(f"/api/v1/runs/{run['id']}/continue")
         assert response.status_code == 409
         assert "do not mix" in response.text

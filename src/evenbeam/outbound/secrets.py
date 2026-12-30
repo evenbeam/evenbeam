@@ -30,7 +30,7 @@ class SecretBox:
             return self._box().decrypt(token.encode("ascii")).decode("utf-8")
         except InvalidToken:
             raise ConflictError(
-                "a stored secret cannot be read (the key file changed); enter it again"
+                "a stored secret cannot be read (the key file changed). Enter it again"
             ) from None
 
     def _box(self) -> Fernet:

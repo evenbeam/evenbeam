@@ -1,5 +1,7 @@
 """The rules an uploaded file must pass before it is stored."""
 
+import csv
+import io
 import json
 from typing import Any, ClassVar
 
@@ -8,6 +10,7 @@ from evenbeam.uploads.guard import UploadGuard
 from evenbeam.uploads.reader import UploadReader
 
 from .models import AssetKind, CheckedFile, MediaType
+from .word import WordDocument
 
 
 class UploadRules:
@@ -22,9 +25,16 @@ class UploadRules:
     MAX_BYTES: ClassVar[int] = UploadReader.MAX_BYTES
     MAX_ROWS: ClassVar[int] = 20_000
     PDF_MAGIC: ClassVar[bytes] = b"%PDF-"
+    PDF_END: ClassVar[bytes] = b"%%EOF"
     SUFFIXES: ClassVar[dict[AssetKind, dict[str, MediaType]]] = {
-        AssetKind.DATASET: {".jsonl": MediaType.JSONL},
-        AssetKind.CORPUS: {".pdf": MediaType.PDF, ".txt": MediaType.TXT},
+        # A CSV becomes JSONL: one row, one question.
+        AssetKind.DATASET: {".jsonl": MediaType.JSONL, ".csv": MediaType.JSONL},
+        # Of a Word document only the text is stored.
+        AssetKind.CORPUS: {
+            ".pdf": MediaType.PDF,
+            ".txt": MediaType.TXT,
+            ".docx": MediaType.TXT,
+        },
     }
 
     def __init__(self, guard: UploadGuard | None = None) -> None:
@@ -42,11 +52,17 @@ class UploadRules:
             raise InvalidInputError("the file is empty")
         if len(content) > self.MAX_BYTES:
             raise InvalidInputError(
-                f"the file has {len(content)} bytes; the limit is {self.MAX_BYTES}"
+                f"the file has {len(content)} bytes. The limit is {self.MAX_BYTES}"
             )
+        if filename.lower().endswith(".docx"):
+            content = WordDocument.text(content).encode("utf-8")
         if media_type is MediaType.PDF and not content.startswith(self.PDF_MAGIC):
             raise InvalidInputError("the file is not a PDF document")
         self._guard.check(content, media_type)
+        if media_type is MediaType.PDF and self.PDF_END not in content[-2048:]:
+            raise InvalidInputError("the PDF is not complete: its end is missing")
+        if filename.lower().endswith(".csv"):
+            return self.check_rows(self.parse_csv(content), required)
         if media_type is MediaType.JSONL:
             return self.check_rows(self.parse_jsonl(content), required, content)
         if media_type is MediaType.TXT:
@@ -64,7 +80,7 @@ class UploadRules:
             raise InvalidInputError("the dataset has no rows")
         if len(rows) > self.MAX_ROWS:
             raise InvalidInputError(
-                f"the dataset has {len(rows)} rows; the limit is {self.MAX_ROWS}"
+                f"the dataset has {len(rows)} rows. The limit is {self.MAX_ROWS}"
             )
         for index, row in enumerate(rows, start=1):
             if not isinstance(row, dict):
@@ -75,6 +91,7 @@ class UploadRules:
                     f"row {index} has no field {', '.join(missing)}",
                     details=[{"row": index, "missing": missing}],
                 )
+        self._check_ids(rows)
         if content is None:
             content = self.to_jsonl(rows)
             if len(content) > self.MAX_BYTES:
@@ -85,6 +102,20 @@ class UploadRules:
             rows=len(rows),
             fields=self.common_fields(rows),
         )
+
+    @staticmethod
+    def _check_ids(rows: list[dict[str, Any]]) -> None:
+        """Two rows with one id would count as one question."""
+        seen: dict[str, int] = {}
+        for index, row in enumerate(rows, start=1):
+            if row.get("id") is None:
+                continue
+            first = seen.setdefault(str(row["id"]), index)
+            if first != index:
+                raise InvalidInputError(
+                    f"rows {first} and {index} have the same id '{row['id']}'",
+                    details=[{"row": index, "id": str(row["id"])}],
+                )
 
     def media_type(self, kind: AssetKind, filename: str) -> MediaType:
         allowed = self.SUFFIXES[kind]
@@ -107,12 +138,41 @@ class UploadRules:
                     f"line {number} is not valid JSON: {error.msg}",
                     details=[{"line": number}],
                 ) from None
+            except RecursionError:
+                raise InvalidInputError(
+                    f"line {number} has too many levels inside each other",
+                    details=[{"line": number}],
+                ) from None
+        return rows
+
+    def parse_csv(self, content: bytes) -> list[dict[str, Any]]:
+        """The first line has the field names. Excel in Turkish and German
+        writes ``;`` between the columns."""
+        text = self.decode(content)
+        first = text.splitlines()[0] if text.strip() else ""
+        mark = max(",;\t", key=first.count)
+        reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=mark)
+        names = [(name or "").strip() for name in reader.fieldnames or []]
+        if not all(names) or len(set(names)) != len(names):
+            raise InvalidInputError(
+                "the first line of the CSV must have a different name for each column"
+            )
+        reader.fieldnames = names
+        rows = []
+        for row in reader:
+            if None in row or None in row.values():
+                raise InvalidInputError(
+                    f"line {reader.line_num} does not have {len(names)} columns",
+                    details=[{"line": reader.line_num}],
+                )
+            rows.append(dict(row))
         return rows
 
     @staticmethod
     def decode(content: bytes) -> str:
         try:
-            return content.decode("utf-8")
+            # Windows programs put a mark before the first line.
+            return content.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise InvalidInputError("the file is not UTF-8 text") from None
 

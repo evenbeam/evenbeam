@@ -10,6 +10,7 @@ from .gates import GateRoutes
 from .imports import ImportRoutes
 from .invites import InviteRoutes
 from .labs import LabProxyRoutes
+from .live import LiveRoutes
 from .messages import MessageRoutes
 from .nodes import NodeRoutes
 from .notes import NoteRoutes
@@ -39,6 +40,7 @@ __all__ = [
     "ImportRoutes",
     "InviteRoutes",
     "LabProxyRoutes",
+    "LiveRoutes",
     "MessageRoutes",
     "NodeRoutes",
     "NoteRoutes",

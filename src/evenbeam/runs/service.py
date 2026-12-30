@@ -19,7 +19,9 @@ from evenbeam.workflows import WorkflowStore
 
 from .compare import RunComparer
 from .file_print import FilePrint
+from .flow_nodes import FlowNodes
 from .launcher import RunLauncher
+from .model_names import ModelNames
 from .models import (
     QueuedRun,
     RunAccepted,
@@ -160,44 +162,29 @@ class RunService:
             await self.access.check(
                 principal or Principal.system(),
                 project_id,
-                self.models_of(request.workflow),
+                ModelNames.of_workflow(request.workflow),
             )
         if request.workflow_version_id is not None:
             saved = await self._store.version_hash(request.workflow_version_id)
             if saved != WorkflowStore.content_hash(request.workflow):
                 raise InvalidInputError(
                     f"the workflow is not saved workflow version "
-                    f"{request.workflow_version_id}; save it first"
+                    f"{request.workflow_version_id}. Save it first"
                 )
         run_id = uuid.uuid4().hex
+        params = dict(request.params)
+        if request.started_from:
+            params[self._store.STARTED_FROM] = request.started_from
         await self._store.create(
             run_id,
             request.workflow,
-            request.params,
+            params,
             project_id,
             request.workflow_version_id,
             continue_from,
             self._files.of(request.workflow),
         )
         return run_id
-
-    @staticmethod
-    def models_of(workflow: Workflow) -> set[str]:
-        """The models that the nodes name: ``model`` and ``*_model`` fields,
-        and the alias of a model node without a model."""
-        models = {
-            value
-            for node in workflow.nodes
-            for name, value in node.config.items()
-            if (name == "model" or name.endswith("_model"))
-            and isinstance(value, str)
-            and value
-        }
-        for node in workflow.nodes:
-            alias = node.config.get("alias")
-            if node.type == "model_ref" and isinstance(alias, str) and alias:
-                models.add(node.config.get("model") or alias)
-        return models
 
     async def _check_files(self, workflow: Workflow, project_id: int) -> None:
         """A node reads only the uploaded files of the run's project."""
@@ -206,7 +193,7 @@ class RunService:
             for node in workflow.nodes
             for name in self.FILE_FIELDS
             if isinstance(value := node.config.get(name), str) and value
-        }
+        } | FlowNodes.documents(workflow)
         foreign = await self._store.foreign_files(project_id, sha256s)
         if foreign:
             raise InvalidInputError(
@@ -223,7 +210,7 @@ class RunService:
             for node in workflow.nodes
             if self._catalog.has(node.type)
             and (lab := self._catalog.get(node.type).spec.lab)
-        }
+        } | FlowNodes.labs(workflow)
         off = await self.labs.turned_off(needed)
         if off:
             raise InvalidInputError(LabDirectory.off_message(off))
@@ -310,7 +297,7 @@ class RunService:
             await self.quota.check(principal, project_id)
         if self.access is not None:
             await self.access.check(
-                principal, project_id, self.models_of(record.workflow)
+                principal, project_id, ModelNames.of_workflow(record.workflow)
             )
         if not await self._store.mark_resumed(run_id):
             raise ConflictError(f"run '{run_id}' is not paused")

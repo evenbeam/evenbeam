@@ -83,7 +83,7 @@ class Cli:
         gate.add_argument("--spec", help="agent spec YAML to register first")
         gate.add_argument(
             "--project",
-            help="project of the agent; then the target may be agent@vN",
+            help="project of the agent. Then the target may be agent@vN",
         )
         gate.add_argument(
             "--suite", default="", help="suite name (default: agent type)"

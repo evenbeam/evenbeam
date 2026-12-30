@@ -21,6 +21,7 @@ OPERATION = {
     "max_age_days": 14,
     "morning_hour_utc": 7,
     "public_url": "https://evenbeam.example.com",
+    "message_language": "tr",
 }
 
 

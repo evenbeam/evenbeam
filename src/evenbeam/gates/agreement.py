@@ -7,6 +7,7 @@ gate, said good or bad, and compared it with the judge.
 from sqlalchemy import select
 
 from evenbeam.agents import RegistryService
+from evenbeam.assets.own_data import OwnData
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.client.gateway import GatewayChatClient
 from evenbeam.db import Database
@@ -58,6 +59,7 @@ class JudgeAgreementService:
                     AgentVersionRow.agent_id == found.id,
                     GateRunRow.summary.is_not(None),
                     GateRunRow.run_id.is_not(None),
+                    OwnData.of_gate(),
                 )
                 .order_by(GateRunRow.created_at.desc(), GateRunRow.id.desc())
                 .limit(1)

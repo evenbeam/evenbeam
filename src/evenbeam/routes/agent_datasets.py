@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request
 
 from evenbeam.agents import RegistryService
 from evenbeam.assets.agent_datasets import AgentDatasetService
-from evenbeam.assets.models import AgentDatasetCreate, AgentDatasets
+from evenbeam.assets.models import AgentDatasets
 from evenbeam.auth import Authenticator
 
 from .project_address import ProjectAddress
@@ -30,13 +30,6 @@ class AgentDatasetRoutes:
                 methods=["GET"],
                 response_model=AgentDatasets,
             )
-            self.router.add_api_route(
-                prefix + PATH,
-                self.create,
-                methods=["POST"],
-                response_model=AgentDatasets,
-                status_code=201,
-            )
 
     async def of_agent(
         self, agent: str, request: Request, project: str | None = None
@@ -47,20 +40,4 @@ class AgentDatasetRoutes:
             await self._auth.principal(request),
             await self._address.slug(request, project),
             agent,
-        )
-
-    async def create(
-        self,
-        agent: str,
-        body: AgentDatasetCreate,
-        request: Request,
-        project: str | None = None,
-    ) -> AgentDatasets:
-        """A new golden set for the agent: a copy of its suite's dataset in
-        the agent's project. The agent's gates read it from now on."""
-        return await self._service.create(
-            await self._auth.principal(request),
-            await self._address.slug(request, project),
-            agent,
-            body,
         )

@@ -67,6 +67,9 @@ class OperationService:
     async def public_url(self) -> str:
         return (await self.current()).public_url
 
+    async def message_language(self) -> str:
+        return (await self.current()).message_language
+
     async def limits(self) -> tuple[int, int]:
         """The limits of the run queue: in total and for one project."""
         settings = await self.current()

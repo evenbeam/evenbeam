@@ -21,7 +21,7 @@ class TestOwnSuites:
 
     def test_from_draft_to_a_gate(self, gates):
         can, lead = gates.users["can"], gates.users["lead"]
-        gates.gate(gates.version("bad"))  # 26 of 40 right: FAIL at 0.6
+        gates.gate(gates.version("bad"))  # 40 of 75 right: FAIL at 0.6
         url = f"{SUITES}/tickets-soft"
         saved = can.put(url, json=self.content(gates, 0.4))
         assert saved.status_code == 200, saved.text
@@ -33,7 +33,7 @@ class TestOwnSuites:
             ("triage@v1", "FAIL", "PASS")
         ]
         # A draft is not a gate yet, and an engineer cannot publish it.
-        body = {"suite": "tickets-soft"}
+        body = {"suite": "tickets-soft", "dataset": "tickets"}
         settings = f"{AGENT}/gate-settings"
         assert lead.put(settings, json=body).status_code == 404
         assert can.post(f"{url}/publish").status_code == 403

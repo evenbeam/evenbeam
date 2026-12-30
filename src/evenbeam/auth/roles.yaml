@@ -4,7 +4,8 @@
 # in every project of the team. A team member without a project role sees
 # the project's name only.
 # A role includes the permissions of the roles it extends.
-# Platform admins (users.is_admin) may do everything, in every team.
+# Platform admins (users.is_admin) may do everything in the teams that they
+# are members of. An admin can add themselves to a team.
 roles:
   viewer:
     permissions:
@@ -15,12 +16,16 @@ roles:
       - run.read
       # Datasets, corpora and prompts of the project.
       - asset.read
+      # Questions to the live address of an agent, e.g. with the key of an app.
+      - agent.ask
   reviewer:
     extends: viewer
     permissions:
       - gate.run
       # Who can start a gate can stop one.
       - run.stop
+      # Datasets and corpora: a domain expert corrects a wrong label.
+      - asset.write
       # Plain notes on agents, versions, gate runs and dataset versions.
       - note.write
   engineer:
@@ -32,9 +37,12 @@ roles:
       - gate.run
       - run.create
       - run.stop
-      # Datasets, corpora and prompts of the project.
+      # Datasets and corpora of the project.
       - asset.write
+      - prompt.write
       - note.write
+      # The gate settings and the archive of an agent that is not live yet.
+      - agent.prepare
       # Lab calls that run a model or store a file (through the studio).
       - lab.use
       # Create, rename and archive the team's projects.
@@ -52,6 +60,17 @@ roles:
       - dataset.mark_official
       - version.promote
       - version.retire
+
+# People who read every team project and the audit log, and change nothing
+# (users.is_auditor), next to the roles that they have in teams.
+auditor:
+  - team.read
+  - agent.read
+  - version.read
+  - gate.read
+  - run.read
+  - asset.read
+  - audit.read
 
 # Only platform admins: user management, team creation, the audit log,
 # gate overrides (with a reason, written to the audit log) and the

@@ -109,3 +109,9 @@ class TestProviderAccess:
             # The gateway report has no "ollama": not known, not a guess.
             {"name": "llama3.2:3b", "provider": "ollama", "local": None},
         ]
+
+    def test_a_model_of_a_hidden_provider_is_not_listed(self, platform):
+        platform.providers.admin.hidden = {"groq"}
+        platform.providers._local_at = float("inf")
+
+        assert platform.admin.get("/api/v1/models").json()["models"] == ["llama3.2:3b"]

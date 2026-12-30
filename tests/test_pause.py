@@ -31,7 +31,8 @@ class TestPauseRun(PauseSetup):
     def test_the_same_run_goes_on_with_its_answers(self, gates):
         model = self.model(gates, 12)
         run_id = gates.admin.post(
-            f"{RUNS}?project=support", json={"workflow": WORKFLOW}
+            f"{RUNS}?project=support",
+            json={"workflow": WORKFLOW, "started_from": "support/triage@v1"},
         ).json()["run_id"]
         self.answered(gates, run_id, "ask", 12)
         viewer = gates.users["viewer"]
@@ -45,6 +46,9 @@ class TestPauseRun(PauseSetup):
         gates.admin.portal.call(gates.studio.runs.wait_idle)
         held = self.answered(gates, run_id, "ask", 12)
         assert held["status"] == "paused" and held["error"] is None
+        [listed] = gates.admin.get(RUNS, params={"project": "support"}).json()
+        assert (listed["answered"], listed["total"]) == (12, 75)
+        assert listed["started_from"] == held["started_from"] == "support/triage@v1"
         assert gates.admin.post(f"{RUNS}/{run_id}/pause").status_code == 409
         assert viewer.post(f"{RUNS}/{run_id}/resume").status_code == 403
 
@@ -56,7 +60,7 @@ class TestPauseRun(PauseSetup):
         gates.admin.portal.call(gates.studio.runs.wait_idle)
         after = gates.admin.get(f"{RUNS}/{run_id}").json()
         assert after["status"] == "succeeded"
-        assert gates.models.calls - before == 28
+        assert gates.models.calls - before == 63
         assert gates.admin.post(f"{RUNS}/{run_id}/resume").status_code == 409
         actions = [e["action"] for e in gates.admin.get("/api/v1/audit").json()]
         assert {"run.pause", "run.resume"} <= set(actions)
@@ -76,7 +80,7 @@ class TestPauseRun(PauseSetup):
         after = gates.admin.get(f"{RUNS}/{run_id}").json()
         assert (after["status"], after["error"]) == ("succeeded", None)
         ask = next(n for n in after["nodes"] if n["node_id"] == "ask")
-        assert len(ask["outputs"]["predictions"]["rows"]) == 40
+        assert len(ask["outputs"]["predictions"]["rows"]) == 75
 
     def test_a_paused_gate_gives_its_verdict_later(self, gates):
         model = self.model(gates, 12)

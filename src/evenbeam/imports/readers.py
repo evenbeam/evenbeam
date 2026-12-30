@@ -38,7 +38,7 @@ class TraceFile:
             raise InvalidInputError("the file is empty")
         if len(content) > cls.MAX_BYTES:
             raise InvalidInputError(
-                f"the file has {len(content)} bytes; the limit is {cls.MAX_BYTES}"
+                f"the file has {len(content)} bytes. The limit is {cls.MAX_BYTES}"
             )
         try:
             text = content.decode("utf-8-sig")

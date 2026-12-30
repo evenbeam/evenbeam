@@ -10,7 +10,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.assets.models import (
@@ -55,6 +55,7 @@ from .models import (
     TraceReadReport,
     TraceRecord,
 )
+from .personal_data import PersonalData
 from .readers import TraceReaders
 
 
@@ -170,12 +171,19 @@ class TraceImportService:
             )
             free = await self._left_behind(session, row.project_id)
             created = duplicates = 0
+            # The same question and answer, seen two times, is one candidate.
+            same_text: set[str] = set()
             for trace in report.records:
+                fields = mapper.row(trace).fields
+                if self.fields_hash(fields) in same_text:
+                    duplicates += 1
+                    continue
+                same_text.add(self.fields_hash(fields))
                 content_hash = self.content_hash(trace)
                 if content_hash in free:
                     old = free.pop(content_hash)
                     old.import_id = import_id
-                    old.fields = mapper.row(trace).fields
+                    old.fields = fields
                     old.status = CandidateStatus.PENDING.value
                     old.reviewed_by = old.reviewed_at = None
                     created += 1
@@ -189,7 +197,7 @@ class TraceImportService:
                         import_id=import_id,
                         project_id=row.project_id,
                         trace_id=trace.trace_id[:255],
-                        fields=mapper.row(trace).fields,
+                        fields=fields,
                         status=CandidateStatus.PENDING.value,
                         content_hash=content_hash,
                     )
@@ -240,7 +248,7 @@ class TraceImportService:
                 ) from None
             if row.status == CandidateStatus.ACCEPTED.value:
                 raise ConflictError(
-                    f"candidate {candidate_id} is in a dataset; edit the dataset"
+                    f"candidate {candidate_id} is in a dataset. Edit the dataset"
                 )
             if body.fields is not None:
                 if set(body.fields) != set(row.fields):
@@ -266,9 +274,48 @@ class TraceImportService:
             imported = await self._open(session, principal, import_id, write=True)
             project = await session.get(ProjectRow, imported.project_id)
             project_slug = project.slug
-            rows = await self._pending(session, import_id, body.candidate_ids)
             if body.dataset_id is not None:
                 await self._same_project(session, body.dataset_id, imported)
+        rows = await self._claim(import_id, body.candidate_ids)
+        try:
+            return await self._keep(principal, project_slug, body, rows)
+        except BaseException:
+            await self._release(body.candidate_ids)
+            raise
+
+    async def _claim(self, import_id: int, ids: "list[int]") -> "list[CandidateRow]":
+        """Take the candidates, so a second person cannot accept them too."""
+        async with self._database.session() as session, session.begin():
+            await session.execute(
+                select(CandidateRow.id)
+                .where(CandidateRow.id.in_(ids))
+                .order_by(CandidateRow.id)
+                .with_for_update()
+            )
+            rows = await self._pending(session, import_id, ids)
+            for row in rows:
+                row.status = CandidateStatus.ACCEPTED.value
+            return rows
+
+    async def _release(self, ids: "list[int]") -> None:
+        async with self._database.session() as session, session.begin():
+            await session.execute(
+                update(CandidateRow)
+                .where(
+                    CandidateRow.id.in_(ids),
+                    CandidateRow.dataset_version_id.is_(None),
+                    CandidateRow.status == CandidateStatus.ACCEPTED.value,
+                )
+                .values(status=CandidateStatus.PENDING.value)
+            )
+
+    async def _keep(
+        self,
+        principal: Principal,
+        project_slug: str,
+        body: AcceptCandidates,
+        rows: "list[CandidateRow]",
+    ) -> AcceptResult:
         content = [row.fields for row in rows]
         if body.dataset_id is not None:
             version = await self._assets.append_rows(
@@ -315,6 +362,11 @@ class TraceImportService:
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def fields_hash(fields: dict[str, Any]) -> str:
+        canonical = json.dumps(fields, sort_keys=True, default=str)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
     def _read(self, row: TraceImportRow) -> TraceReadReport:
         trace_format = TraceFormat(row.format)
         content = self._storage.read(row.sha256, self.media_type(trace_format))
@@ -326,6 +378,9 @@ class TraceImportService:
             paths=RecordPaths.found(report.records[:50]),
             samples=report.records[: self.SAMPLES],
             skipped_records=report.skipped[: self.SKIPPED_SHOWN],
+            personal_data=PersonalData.count(
+                [record.model_dump_json() for record in report.records]
+            ),
         )
 
     async def _open(

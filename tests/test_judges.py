@@ -65,19 +65,36 @@ class TestModelJudge:
         "min_ci_lower": 0.7,
     }
 
-    def choose(self, gates, **judge):
-        body = {"suite": "tickets", "judge": {**self.JUDGE, **judge}}
+    def choose(self, gates, same: int = 9):
+        body = {
+            "suite": "tickets",
+            "dataset": "tickets",
+            "judge": self.JUDGE,
+            "judge_agreement": {
+                "same": same,
+                "total": 10,
+                "model": self.JUDGE["model"],
+                "question": self.JUDGE["question"],
+            },
+        }
+        if same < 8:
+            return gates.admin.put(SETTINGS, json=body)
         response = gates.admin.put(SETTINGS, json=body)
         assert response.status_code == 200, response.text
         return response.json()
+
+    def test_a_judge_that_disagrees_does_not_decide(self, gates):
+        refused = self.choose(gates, same=7)
+        assert refused.status_code == 422
+        assert "It needs 8" in refused.text
 
     def test_judge_is_a_rate_of_the_gate(self, gates):
         self.choose(gates)
         good = gates.gate(gates.version("good"), suite="")
         assert good["verdict"] == "PASS"
         rates = {rate["name"]: rate for rate in good["summary"]["rates"]}
-        assert (rates["judge"]["k"], rates["judge"]["n"]) == (40, 40)
-        assert gates.judge.asked == 40
+        assert (rates["judge"]["k"], rates["judge"]["n"]) == (75, 75)
+        assert gates.judge.asked == 75
 
         bad = gates.gate(gates.version("bad"), suite="")
         checks = {c["name"]: c["verdict"] for c in bad["summary"]["checks"]}
@@ -89,11 +106,10 @@ class TestModelJudge:
         assert gates.gate(gates.version("good"), suite="")["verdict"] == "ERROR"
 
     def test_judge_changes_the_suite_hash_and_no_judge_does_not(self, gates):
-        before = gates.admin.get("/api/v1/suites/tickets").json()
-        assert before["suite_hash"]
         number = gates.version("good")
         plain = gates.gate(number)
-        assert plain["suite_hash"] == before["suite_hash"]
+        again = gates.gate(number, force=True)
+        assert again["suite_hash"] == plain["suite_hash"]
         self.choose(gates)
         assert gates.gate(number, suite="")["suite_hash"] != plain["suite_hash"]
 
@@ -131,6 +147,7 @@ class TestServiceCheck:
         # Not allowed yet: no request leaves and the gate cannot say PASS.
         body = {
             "suite": "tickets",
+            "dataset": "tickets",
             "service": {"name": "labels", "min_ci_lower": 0.7},
         }
         assert lead.put(SETTINGS, json=body).status_code == 200
@@ -150,7 +167,7 @@ class TestServiceCheck:
 
         passed = gates.gate(number, suite="", force=True)
         assert passed["verdict"] == "PASS"
-        assert len(outside.requests) == 40
+        assert len(outside.requests) == 75
         assert set(outside.bodies[0]) == {"id", "input", "expected", "answer"}
 
         outside.answer = lambda _: httpx.Response(200, json={"pass": False})

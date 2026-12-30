@@ -1,10 +1,11 @@
 """Reads and writes runs in the database."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import TypeAdapter
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.db import Database, NodeRunRow, RunRow
@@ -33,6 +34,10 @@ class RunStore:
     # Node outputs may hold Pydantic models or other values that the JSON
     # column cannot store as they are.
     _JSON = TypeAdapter(dict[str, Any])
+    # The node type that decides PASS or FAIL.
+    _GATE = "gate"
+    # The run parameter that names the agent version of a try.
+    STARTED_FROM = "started_from"
 
     def __init__(self, database: Database) -> None:
         self._database = database
@@ -151,6 +156,40 @@ class RunStore:
             run.error = message
             return True
 
+    async def mark_lost(self, run_id: str, most: int) -> bool:
+        """The worker is gone: the run goes back to the queue and keeps its
+        answers. False: it ended, or it lost ``most`` workers already."""
+        async with self._database.session() as session, session.begin():
+            result = await session.execute(
+                update(RunRow)
+                .where(
+                    RunRow.id == run_id,
+                    RunRow.status == RunStatus.RUNNING.value,
+                    RunRow.lost < most,
+                )
+                .values(
+                    status=RunStatus.QUEUED.value,
+                    launched_at=None,
+                    heartbeat_at=None,
+                    lost=RunRow.lost + 1,
+                )
+                .returning(RunRow.id)
+            )
+            if result.scalar_one_or_none() is None:
+                return False
+            await self._start_again(session, run_id)
+            return True
+
+    @staticmethod
+    async def _start_again(session: AsyncSession, run_id: str) -> None:
+        await session.execute(
+            update(NodeRunRow)
+            .where(NodeRunRow.run_id == run_id)
+            .values(
+                status=NodeRunStatus.PENDING.value, started_at=None, finished_at=None
+            )
+        )
+
     async def mark_stopped(self, run_id: str, message: str) -> bool:
         """For a queued, running or paused run that a person stops. False when the
         run had already ended: nothing changes then."""
@@ -226,15 +265,7 @@ class RunStore:
             )
             if result.scalar_one_or_none() is None:
                 return False
-            await session.execute(
-                update(NodeRunRow)
-                .where(NodeRunRow.run_id == run_id)
-                .values(
-                    status=NodeRunStatus.PENDING.value,
-                    started_at=None,
-                    finished_at=None,
-                )
-            )
+            await self._start_again(session, run_id)
             return True
 
     async def take(self, run_id: str) -> datetime | None:
@@ -309,6 +340,7 @@ class RunStore:
                     RunRow.project_id,
                     RunRow.workflow_name,
                     RunRow.created_at,
+                    self._is_gate(),
                 )
                 .where(RunRow.status == RunStatus.QUEUED.value)
                 .order_by(RunRow.created_at, RunRow.id)
@@ -319,19 +351,35 @@ class RunStore:
                     project_id=project_id,
                     workflow=workflow,
                     created_at=created_at,
+                    is_gate=is_gate,
                 )
-                for run_id, project_id, workflow, created_at in rows.tuples()
+                for run_id, project_id, workflow, created_at, is_gate in rows.tuples()
             ]
 
-    async def running_per_project(self) -> dict[int, int]:
+    @staticmethod
+    def _is_gate() -> ColumnElement[bool]:
+        return exists().where(GateRunRow.run_id == RunRow.id)
+
+    async def running_per_project(self, gates_only: bool = False) -> dict[int, int]:
         """The number of running runs of each project."""
+        query = select(RunRow.project_id, func.count()).where(
+            RunRow.status == RunStatus.RUNNING.value
+        )
+        if gates_only:
+            query = query.where(self._is_gate())
         async with self._database.session() as session:
-            rows = await session.execute(
-                select(RunRow.project_id, func.count())
-                .where(RunRow.status == RunStatus.RUNNING.value)
-                .group_by(RunRow.project_id)
-            )
+            rows = await session.execute(query.group_by(RunRow.project_id))
             return dict(rows.tuples().all())
+
+    @staticmethod
+    async def running_of(session: AsyncSession, project_id: int) -> list[str]:
+        rows = await session.scalars(
+            select(RunRow.id).where(
+                RunRow.project_id == project_id,
+                RunRow.status == RunStatus.RUNNING.value,
+            )
+        )
+        return list(rows)
 
     async def project_slugs(self, ids: set[int]) -> dict[int, str]:
         async with self._database.session() as session:
@@ -397,6 +445,9 @@ class RunStore:
                     saved = await session.get(WorkflowRow, version.workflow_id)
                     record.workflow_id = saved.id
                     record.workflow_version = f"{saved.name}@v{version.number}"
+            record.started_from = run.params.get(self.STARTED_FROM)
+            await self._add_verdicts(session, [record])
+            await self._add_counts(session, [record])
             return record
 
     async def list(
@@ -443,6 +494,8 @@ class RunStore:
                 self._summary(row, number, saved_id, saved_name, project)
                 for row, number, saved_id, saved_name, project in rows.tuples()
             ]
+            await self._add_verdicts(session, runs)
+            await self._add_counts(session, runs)
             return RunPage(runs=runs, total=total or 0)
 
     async def workflow_project(self, version_id: int) -> str | None:
@@ -504,8 +557,9 @@ class RunStore:
             version = await session.get(WorkflowVersionRow, version_id)
             return version.content_hash if version else None
 
-    @staticmethod
+    @classmethod
     def _summary(
+        cls,
         row: RunRow,
         number: int | None,
         workflow_id: int | None,
@@ -521,7 +575,51 @@ class RunStore:
             finished_at=row.finished_at,
             workflow_id=workflow_id,
             workflow_version=f"{workflow_name}@v{number}" if number else None,
+            started_from=row.params.get(cls.STARTED_FROM),
         )
+
+    @classmethod
+    async def _add_verdicts(
+        cls, session: AsyncSession, runs: Sequence[RunSummary]
+    ) -> None:
+        """Tell what the gate node of each run decided, and for which gate."""
+        ids = [run.id for run in runs]
+        outputs = await session.execute(
+            select(NodeRunRow.run_id, NodeRunRow.outputs)
+            .where(NodeRunRow.run_id.in_(ids), NodeRunRow.node_type == cls._GATE)
+            .order_by(NodeRunRow.id)
+        )
+        verdicts = {
+            run_id: found["verdict"]["verdict"]
+            for run_id, found in outputs.tuples()
+            if found and found.get("verdict")
+        }
+        rows = await session.execute(
+            select(GateRunRow.run_id, GateRunRow.id).where(GateRunRow.run_id.in_(ids))
+        )
+        gates = dict(rows.tuples().all())
+        for run in runs:
+            run.verdict = verdicts.get(run.id)
+            run.gate_id = gates.get(run.id)
+
+    @staticmethod
+    async def _add_counts(session: AsyncSession, runs: Sequence[RunSummary]) -> None:
+        """Tell how many answers each run has that did not succeed (yet)."""
+        open_runs = [run for run in runs if run.status is not RunStatus.SUCCEEDED]
+        if not open_runs:
+            return
+        ids = [run.id for run in open_runs]
+        wanted = await session.execute(
+            select(NodeRunRow.run_id, func.sum(NodeRunRow.total))
+            .where(NodeRunRow.run_id.in_(ids), NodeRunRow.total.is_not(None))
+            .group_by(NodeRunRow.run_id)
+        )
+        totals = dict(wanted.tuples().all())
+        counts = await AnswerStore.counts(session, ids)
+        for run in open_runs:
+            run.total = totals.get(run.id)
+            if run.total is not None:
+                run.answered = counts.get(run.id, 0)
 
     @staticmethod
     async def _of_gate(session: AsyncSession, run_id: str) -> bool:

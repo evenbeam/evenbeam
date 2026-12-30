@@ -143,7 +143,7 @@ class TestRunsOfSavedWorkflows:
         )
 
         assert response.status_code == 422
-        assert "save it first" in response.json()["error"]["message"]
+        assert "Save it first" in response.json()["error"]["message"]
 
     def test_compare_two_runs(self, studio):
         client, _ = studio

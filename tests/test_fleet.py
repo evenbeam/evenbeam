@@ -126,8 +126,6 @@ class TestRecentGatesAndSuites:
         assert detail["name"] == "tickets"
         assert detail["suite"]["checks"]["match"] == {"min_ci_lower": 0.6}
         assert len(detail["suite_hash"]) == 64
-        gate = gates.gate(gates.version("good"))
-        assert gate["suite_hash"] == detail["suite_hash"]
         assert gates.admin.get("/api/v1/suites/missing").status_code == 404
 
 

@@ -12,35 +12,15 @@ from typing import Any
 
 from pydantic import Field, model_validator
 
-from evenbeam.assets import MediaType, UploadStorage
-from evenbeam.client.gateway import GatewayChatClient
+from evenbeam.client.errors import NotAskedError
 from evenbeam.client.labs import LabClient
 from evenbeam.client.models import ChatMessage
+from evenbeam.client.patient import ChatClient, PatientChat
 from evenbeam.engine import Node, NodeConfig, NodeSpec, Port, PortType, RunContext
+from evenbeam.flow import CorpusReader
 
 from .payloads import Dataset, DatasetItem, Prediction, Predictions, Scores
 from .rates import RateBuilder
-
-
-class CorpusReader:
-    """The text of an uploaded corpus version: a TXT file as it is, the text
-    of a PDF from the RAG lab's ``/extract-document``."""
-
-    LAB = "rag"
-
-    def __init__(self, uploads_dir: str, client: LabClient) -> None:
-        self._storage = UploadStorage(uploads_dir)
-        self._client = client
-
-    async def text(self, sha: str) -> str:
-        media_type = self._storage.media_type(sha, (MediaType.TXT, MediaType.PDF))
-        content = self._storage.read(sha, media_type)
-        if media_type is MediaType.TXT:
-            return content.decode("utf-8")
-        answer = await self._client.upload(
-            self.LAB, "/extract-document", f"{sha[:12]}.pdf", content
-        )
-        return str(answer.get("text", ""))
 
 
 class RetrieveConfig(NodeConfig):
@@ -199,8 +179,9 @@ class FaithfulnessNode(Node):
                 f"item '{unknown[0]}' is not in the dataset of the context"
             )
         limit = asyncio.Semaphore(self.config.concurrency)
+        client = PatientChat(self.resources["chat_client"])
         judgements = await asyncio.gather(
-            *(self._judge(limit, row, contexts[row.item_id]) for row in rows)
+            *(self._judge(client, limit, row, contexts[row.item_id]) for row in rows)
         )
         passed = {
             row.item_id: judgement.output is not None
@@ -222,9 +203,12 @@ class FaithfulnessNode(Node):
         }
 
     async def _judge(
-        self, limit: asyncio.Semaphore, row: Prediction, context_text: str
+        self,
+        client: ChatClient,
+        limit: asyncio.Semaphore,
+        row: Prediction,
+        context_text: str,
     ) -> Prediction:
-        client: GatewayChatClient = self.resources["chat_client"]
         if row.output is None:
             # No answer: nothing to judge; the item does not pass.
             return Prediction(
@@ -242,6 +226,8 @@ class FaithfulnessNode(Node):
         async with limit:
             try:
                 reply = await client.chat(self.config.judge_model, [message], 0.0, 8)
+            except NotAskedError:
+                raise
             except Exception as error:  # noqa: BLE001
                 return Prediction(
                     item_id=row.item_id,

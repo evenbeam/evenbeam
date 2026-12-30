@@ -25,6 +25,7 @@ from evenbeam.errors import (
 )
 from evenbeam.gates import SuiteStore
 from evenbeam.projects import ProjectScope
+from evenbeam.save_order import SaveOrder
 from evenbeam.uploads.audit import RejectedUploads
 
 from .checks import UploadRules
@@ -41,6 +42,7 @@ from .models import (
     OfficialMark,
     RowsVersion,
 )
+from .refs import AssetRefs
 from .storage import UploadStorage
 
 
@@ -90,21 +92,22 @@ class AssetService:
             if kind is not None:
                 query = query.where(AssetRow.kind == kind.value)
             rows = await session.execute(query.order_by(AssetRow.kind, AssetRow.name))
+            used = await self._used_by(session)
             return [
-                await self._record(session, asset, project)
+                await self._record(session, asset, project, used)
                 for asset, project in rows.tuples()
             ]
 
     async def get(self, principal: Principal, asset_id: int) -> AssetDetail:
         async with self._database.session() as session:
             asset, project = await self._open(session, principal, asset_id)
-            record = await self._record(session, asset, project)
+            used = await self._used_by(session)
+            record = await self._record(session, asset, project, used)
             versions = await session.scalars(
                 select(AssetVersionRow)
                 .where(AssetVersionRow.asset_id == asset.id)
                 .order_by(AssetVersionRow.number.desc())
             )
-            used = await self._used_by(session)
             history = [
                 await self._version_record(session, row, used.get(row.id, []))
                 for row in versions
@@ -121,9 +124,12 @@ class AssetService:
         content: bytes,
         suite: str | None = None,
         project_slug: str | None = None,
+        fields: list[str] | None = None,
     ) -> AssetDetail:
         try:
-            checked = self._rules.check(kind, filename, content, self._required(suite))
+            checked = self._rules.check(
+                kind, filename, content, fields or self._required(suite)
+            )
         except UnsafeFileError as error:
             async with self._database.session() as session, session.begin():
                 project = await self._scope.require(
@@ -176,12 +182,15 @@ class AssetService:
         content: bytes,
         note: str = "",
         suite: str | None = None,
+        fields: list[str] | None = None,
     ) -> AssetVersionCreated:
         async with self._database.session() as session:
             asset, _ = await self._open(session, principal, asset_id, write=True)
             kind = AssetKind(asset.kind)
         try:
-            checked = self._rules.check(kind, filename, content, self._required(suite))
+            checked = self._rules.check(
+                kind, filename, content, fields or self._required(suite)
+            )
         except UnsafeFileError as error:
             async with self._database.session() as session, session.begin():
                 RejectedUploads.record(
@@ -205,7 +214,9 @@ class AssetService:
             if asset.kind != AssetKind.DATASET.value:
                 raise InvalidInputError("only a dataset has rows")
         checked = self._rules.check_rows(body.rows, self._required(body.suite))
-        return await self._new_version(principal, asset_id, checked, body.note)
+        return await self._new_version(
+            principal, asset_id, checked, body.note, body.known_version
+        )
 
     async def append_rows(
         self, principal: Principal, asset_id: int, body: AppendRows
@@ -265,10 +276,19 @@ class AssetService:
         )
 
     async def _new_version(
-        self, principal: Principal, asset_id: int, checked: CheckedFile, note: str
+        self,
+        principal: Principal,
+        asset_id: int,
+        checked: CheckedFile,
+        note: str,
+        known_version: int | None = None,
     ) -> AssetVersionCreated:
         async with self._database.session() as session, session.begin():
             asset, _ = await self._find(session, asset_id)
+            # Two people who save at the same moment get two numbers.
+            await session.execute(
+                select(AssetRow.id).where(AssetRow.id == asset_id).with_for_update()
+            )
             sha = self._storage.sha256(checked.content)
             existing = await session.scalar(
                 select(AssetVersionRow).where(
@@ -280,6 +300,7 @@ class AssetService:
                 record = await self._version_record(session, existing, [])
                 return AssetVersionCreated(created=False, **record.model_dump())
             row = await self._add_version(session, principal, asset, checked, note)
+            SaveOrder.check(row.number - 1, known_version)
             AuditLog.add(
                 session,
                 principal.user_id,
@@ -336,14 +357,20 @@ class AssetService:
         return fields
 
     async def _record(
-        self, session: AsyncSession, asset: AssetRow, project: str
+        self,
+        session: AsyncSession,
+        asset: AssetRow,
+        project: str,
+        used: dict[int, list[str]],
     ) -> AssetRecord:
-        latest = await session.scalar(
-            select(AssetVersionRow)
-            .where(AssetVersionRow.asset_id == asset.id)
-            .order_by(AssetVersionRow.number.desc())
-            .limit(1)
-        )
+        versions = (
+            await session.scalars(
+                select(AssetVersionRow)
+                .where(AssetVersionRow.asset_id == asset.id)
+                .order_by(AssetVersionRow.number.desc())
+            )
+        ).all()
+        latest = versions[0] if versions else None
         return AssetRecord(
             id=asset.id,
             project=project,
@@ -351,7 +378,12 @@ class AssetService:
             name=asset.name,
             description=asset.description,
             created_at=asset.created_at,
-            latest=await self._version_record(session, latest, []) if latest else None,
+            latest=(
+                await self._version_record(session, latest, used.get(latest.id, []))
+                if latest
+                else None
+            ),
+            used_by=sorted({name for row in versions for name in used.get(row.id, [])}),
             versions=latest.number if latest else 0,
             official=await self._official_number(session, asset),
         )
@@ -417,13 +449,18 @@ class AssetService:
         """Asset version id -> "project/agent" of the agents whose gates use
         it. A dataset is used only by agents of its own project."""
         rows = await session.execute(
-            select(ProjectRow.slug, AgentRow.slug, AgentRow.gate_settings)
+            select(
+                ProjectRow.slug, ProjectRow.id, AgentRow.slug, AgentRow.gate_settings
+            )
             .join(AgentRow, AgentRow.project_id == ProjectRow.id)
             .where(AgentRow.gate_settings.is_not(None))
         )
         used: dict[int, list[str]] = {}
-        for project, agent, settings in rows.tuples():
+        for project, project_id, agent, settings in rows.tuples():
             version_id = (settings or {}).get("dataset_version_id")
+            if name := (settings or {}).get("dataset"):
+                current = await AssetRefs.current(session, project_id, "dataset", name)
+                version_id = current.id if current else None
             if version_id is not None:
                 used.setdefault(version_id, []).append(f"{project}/{agent}")
         return used

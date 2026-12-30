@@ -10,7 +10,7 @@ from evenbeam.runs import CeleryLauncher
 class StudioCelery:
     NIGHTLY_TASK = "studio.nightly_gates"
     REAP_TASK = "studio.reap_runs"
-    REAP_EVERY_S = 300.0
+    REAP_EVERY_S = 60.0
 
     @classmethod
     def create(cls, config: StudioConfig) -> Celery:

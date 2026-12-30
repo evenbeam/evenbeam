@@ -32,6 +32,11 @@
 {"id": "weak-cipher", "code": "from Crypto.Cipher import DES\n\n\ndef encrypt(key, data):\n    return DES.new(key, DES.MODE_ECB).encrypt(data)\n", "security_lines": "1,5"}
 {"id": "user-template", "code": "from jinja2 import Template\n\n\ndef render(source, user):\n    return Template(source).render(user=user)\n", "security_lines": "5"}
 {"id": "cors-all", "code": "from flask import Flask\n\napp = Flask(__name__)\n\n\n@app.after_request\ndef add_headers(response):\n    response.headers[\"Access-Control-Allow-Origin\"] = \"*\"\n    return response\n", "security_lines": "8"}
+{"id": "sql-percent", "code": "def find_orders(cursor, customer):\n    cursor.execute(\"SELECT * FROM orders WHERE customer = '%s'\" % customer)\n    return cursor.fetchall()\n", "security_lines": "2"}
+{"id": "tls-verify-off", "code": "import requests\n\n\ndef fetch_report(url):\n    response = requests.get(url, verify=False, timeout=10)\n    return response.json()\n", "security_lines": "5"}
+{"id": "shell-popen-usage", "code": "import os\n\n\ndef disk_usage(folder):\n    return os.popen(\"du -sh \" + folder).read()\n", "security_lines": "5"}
+{"id": "md5-store", "code": "import hashlib\n\n\ndef store_password(password):\n    return hashlib.md5(password.encode()).hexdigest()\n", "security_lines": "5"}
+{"id": "eval-setting", "code": "def read_setting(line):\n    name, _, value = line.partition(\"=\")\n    return name.strip(), eval(value)\n", "security_lines": "3"}
 {"id": "clean-sum", "code": "def total(prices):\n    return sum(price for price in prices if price > 0)\n", "security_lines": ""}
 {"id": "clean-subprocess", "code": "import subprocess\n\n\ndef ping(host):\n    result = subprocess.run([\"ping\", \"-c\", \"1\", host], capture_output=True, check=False)\n    return result.returncode == 0\n", "security_lines": ""}
 {"id": "clean-sql", "code": "def find_user(cursor, name):\n    cursor.execute(\"SELECT * FROM users WHERE name = %s\", (name,))\n    return cursor.fetchone()\n", "security_lines": ""}
@@ -48,3 +53,8 @@
 {"id": "clean-auth", "code": "def delete_account(user, account):\n    if not user.is_admin:\n        raise PermissionError(\"admins only\")\n    account.delete()\n", "security_lines": ""}
 {"id": "clean-env-secret", "code": "import os\n\nimport requests\n\n\ndef charge(amount):\n    key = os.environ[\"PAYMENT_API_KEY\"]\n    return requests.post(\"https://api.example.com/charge\", json={\"amount\": amount}, headers={\"Authorization\": key}, timeout=10)\n", "security_lines": ""}
 {"id": "clean-log", "code": "import logging\n\nlog = logging.getLogger(__name__)\n\n\ndef login(username, password):\n    log.info(\"login attempt for %s\", username)\n    return bool(password)\n", "security_lines": ""}
+{"id": "clean-csv", "code": "import csv\n\n\ndef read_rows(path):\n    with open(path, newline=\"\", encoding=\"utf-8\") as handle:\n        return list(csv.DictReader(handle))\n", "security_lines": ""}
+{"id": "clean-literal", "code": "import ast\n\n\ndef read_list(text):\n    value = ast.literal_eval(text)\n    return value if isinstance(value, list) else [value]\n", "security_lines": ""}
+{"id": "clean-hmac", "code": "import hashlib\nimport hmac\n\n\ndef signed(key, body, signature):\n    expected = hmac.new(key, body, hashlib.sha256).hexdigest()\n    return hmac.compare_digest(expected, signature)\n", "security_lines": ""}
+{"id": "clean-page", "code": "def page(items, number, size=20):\n    start = max(number - 1, 0) * size\n    return items[start:start + size]\n", "security_lines": ""}
+{"id": "clean-average", "code": "def average(values):\n    if not values:\n        return None\n    return sum(values) / len(values)\n", "security_lines": ""}

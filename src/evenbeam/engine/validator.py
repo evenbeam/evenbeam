@@ -23,11 +23,15 @@ class WorkflowValidator:
     - the graph has no cycle
     """
 
+    # The database keeps this many characters of a name.
+    MAX_NAME = 200
+
     def __init__(self, catalog: NodeCatalog) -> None:
         self._catalog = catalog
 
     def validate(self, workflow: Workflow) -> list[ValidationIssue]:
-        issues = self._check_nodes(workflow)
+        issues = self._check_whole(workflow)
+        issues += self._check_nodes(workflow)
         issues += self._check_edges(workflow)
         issues += self._check_inputs(workflow)
         issues += self._check_cycles(workflow)
@@ -37,6 +41,22 @@ class WorkflowValidator:
         issues = self.validate(workflow)
         if issues:
             raise WorkflowValidationError(issues)
+
+    def _check_whole(self, workflow: Workflow) -> list[ValidationIssue]:
+        issues = []
+        name = workflow.name.strip()
+        if not name or len(name) > self.MAX_NAME or "\0" in name:
+            issues.append(
+                ValidationIssue(
+                    code="invalid_name",
+                    message=f"give the workflow a name of 1 to {self.MAX_NAME} characters",
+                )
+            )
+        if not workflow.nodes:
+            issues.append(
+                ValidationIssue(code="empty", message="the workflow has no step")
+            )
+        return issues
 
     def _check_nodes(self, workflow: Workflow) -> list[ValidationIssue]:
         issues: list[ValidationIssue] = []
@@ -138,7 +158,7 @@ class WorkflowValidator:
                         ValidationIssue(
                             code="multiple_edges",
                             message=(
-                                f"input '{node.id}.{port.name}' has {count} edges; "
+                                f"input '{node.id}.{port.name}' has {count} edges. "
                                 "an input takes one edge"
                             ),
                             node=node.id,

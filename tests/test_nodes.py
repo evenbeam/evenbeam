@@ -3,7 +3,6 @@ import asyncio
 import pytest
 from evenbeam_sdk.stats.gate_models import Verdict
 from node_fakes import FakeChatClient, GateWorkflow, TicketDataset
-from pydantic import ValidationError
 
 from evenbeam.engine import (
     NodeRunStatus,
@@ -21,6 +20,7 @@ from evenbeam.nodes.sources import (
     DatasetLoaderNode,
     PromptTemplateConfig,
 )
+from evenbeam.prompt_text import PromptText
 
 CONTEXT = RunContext(run_id="r1", workflow="test")
 
@@ -63,7 +63,7 @@ class TestReleaseGate:
         catalog, _, _ = setup
         workflow = GateWorkflow.build(candidate="bad", baseline="good")
         # Low rate thresholds: only the paired comparison can fail the gate.
-        # (match is 26/40 here, lower Wilson bound about 0.49.)
+        # (match is 40/75 here, lower Wilson bound about 0.42.)
         workflow.node("gate").config["rates"] = {
             "schema_valid": 0.4,
             "match": 0.4,
@@ -76,8 +76,8 @@ class TestReleaseGate:
         paired = next(c for c in verdict.checks if c.name == "vs_baseline:match")
         assert paired.verdict is Verdict.FAIL
         assert paired.details["direction"] == "worse"
-        # 14 of 40 items (index % 3 == 0) flip from right to wrong.
-        assert paired.details["baseline_only"] == 14
+        # 35 of 75 items (index % 9 < 4) flip from right to wrong.
+        assert paired.details["baseline_only"] == 35
         assert paired.details["candidate_only"] == 0
         rate_checks = [c for c in verdict.checks if c.kind == "rate"]
         assert all(c.verdict is Verdict.PASS for c in rate_checks)
@@ -91,7 +91,7 @@ class TestReleaseGate:
         assert result.status is RunStatus.FAILED
         generate = result.nodes["cand_gen"]
         assert generate.status is NodeRunStatus.FAILED
-        assert "all 80 calls failed" in generate.error.message
+        assert "0 of 150 calls have an answer" in generate.error.message
         assert result.nodes["gate"].status is NodeRunStatus.SKIPPED
         assert result.nodes["data"].status is NodeRunStatus.SUCCEEDED
 
@@ -121,9 +121,10 @@ class TestSources:
             asyncio.run(node.run({}, CONTEXT))
 
     @pytest.mark.parametrize("template", ["{0}", "{a.b}", "{x!r}", "{x:>3}", "{"])
-    def test_prompt_template_takes_plain_names_only(self, template):
-        with pytest.raises(ValidationError):
-            PromptTemplateConfig(name="p", template=template)
+    def test_only_plain_names_are_fields(self, template):
+        """Every other brace is text: a JSON example stays as it is."""
+        config = PromptTemplateConfig(name="p", template=template)
+        assert PromptText(config.template).fill({"x": "1", "a": "2"}) == template
 
     def test_missing_prompt_variable_fails_before_any_call(self, setup):
         catalog, client, _ = setup
@@ -179,6 +180,7 @@ class TestCatalog:
             "compare_paired",
             "gate",
             "report",
+            "agent_flow",
             "code_review",
             "schema_extract",
             "schema_probe",

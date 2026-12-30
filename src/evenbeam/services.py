@@ -29,6 +29,7 @@ from evenbeam.db import Database
 from evenbeam.engine import NodeCatalog
 from evenbeam.fleet import FleetService
 from evenbeam.gates import (
+    GateEvidence,
     GateService,
     GateSettingsService,
     InputResolver,
@@ -41,6 +42,7 @@ from evenbeam.invites import InviteService
 from evenbeam.judging import ServiceDirectory
 from evenbeam.labpower import LabPowerService
 from evenbeam.labproxy import LabProxyService
+from evenbeam.live import FlowTrialService, LiveService, QuestionDesk
 from evenbeam.messages import MessageService
 from evenbeam.nodes import StudioCatalog
 from evenbeam.notes import NoteService
@@ -102,7 +104,16 @@ class StudioServices:
         self.invites = InviteService(self.database, self.policy)
         self.projects = ProjectService(self.database, self.policy)
         self.notes = NoteService(self.database, self.policy)
-        self.registry = RegistryService(self.database, self.policy)
+        self.suites = SuiteStore(self.config.suites_dir, self.config.datasets_dir)
+        self.storage = UploadStorage(self.config.uploads_dir)
+        self.gate_settings = GateSettingsService(
+            self.database, self.policy, self.suites, self.storage
+        )
+        self.registry = RegistryService(
+            self.database,
+            self.policy,
+            GateEvidence(self.gate_settings, self.suites),
+        )
         self.store = RunStore(self.database)
         self.answers = AnswerStore(self.database)
         self.broker = self._broker()
@@ -121,10 +132,6 @@ class StudioServices:
             self.catalog, self.store, launcher, self.labs, self.policy, self.queue
         )
         self.runs.runner = self.runner
-        self.suites = SuiteStore(self.config.suites_dir, self.config.datasets_dir)
-        self.gate_settings = GateSettingsService(
-            self.database, self.policy, self.suites
-        )
         self.gates = GateService(
             self.database,
             self.policy,
@@ -139,6 +146,7 @@ class StudioServices:
         self.quotas = QuotaService(self.database, self.policy, self.store)
         self.runs.quota = self.quotas
         self.runner.add_finisher(self.quotas)
+        self.runner.budget = self.quotas
         self.runner.add_finisher(self.queue)
         self.own_suites = OwnSuiteService(
             self.database, self.policy, self.gate_settings.library
@@ -149,12 +157,11 @@ class StudioServices:
         self.archive = ArchiveService(self.database, self.policy)
         self.descriptions = DescriptionService(self.database, self.policy, self.archive)
         self.workflows = WorkflowStore(self.database, self.policy)
-        self.storage = UploadStorage(self.config.uploads_dir)
         self.assets = AssetService(
             self.database, self.policy, self.storage, self.suites
         )
         self.agent_datasets = AgentDatasetService(
-            self.database, self.policy, self.assets, self.gate_settings, self.suites
+            self.database, self.policy, self.gate_settings, self.suites
         )
         self.imports = TraceImportService(
             self.database, self.policy, self.assets, self.storage
@@ -169,6 +176,7 @@ class StudioServices:
             self.box,
             self.fleet,
             self.operation.public_url,
+            self.operation.message_language,
         )
         # The last one: a slow channel does not hold the next run back.
         self.runner.add_finisher(self.messages)
@@ -183,11 +191,24 @@ class StudioServices:
         self.providers = ProviderService(
             self.database, self.policy, self.gateway_admin, self.chat_client
         )
+        self.registry.models = self.providers.model_names
         self.runs.pricing = self.providers
         self.runs.access = self.providers
         self.trials = TrialService(
             self.database, self.policy, self.chat_client, self.providers, self.quotas
         )
+        self.desk = QuestionDesk(
+            self.chat_client,
+            self.lab_client,
+            self.labs,
+            self.config.uploads_dir,
+            self.providers,
+            self.quotas,
+        )
+        self.flow_trials = FlowTrialService(
+            self.database, self.policy, self.desk, self.providers
+        )
+        self.live = LiveService(self.database, self.policy, self.desk, self.quotas)
         self.agreement = JudgeAgreementService(
             self.database, self.policy, self.chat_client, self.providers, self.quotas
         )

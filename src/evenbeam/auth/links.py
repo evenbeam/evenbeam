@@ -141,7 +141,7 @@ class PasswordLinkService:
         except NotFoundError:
             self._throttle.failed(address, throttle_key)
             raise
-        self._throttle.succeeded(username)
+        self._throttle.forget(username)
         return username
 
     # ------------------------------------------------------------- user

@@ -25,6 +25,7 @@ import yaml
 from evenbeam.auth.models import Role
 
 from .fleet import FleetSeeder
+from .golden import DemoQuestions
 from .models import DemoData
 
 
@@ -118,6 +119,12 @@ class DemoSeeder:
                 state = "created" if version["created"] else "exists"
                 log.append(f"{version['ref']}: {state}")
                 log.append(self._save_prompt(spec["prompt"]))
+            if agent.versions:
+                log.append(
+                    DemoQuestions(self._http).give(
+                        data.team.slug, agent.slug, agent.type.value
+                    )
+                )
         log.extend(self._seed_teams())
         if self._fleet:
             log.extend(
