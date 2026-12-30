@@ -67,7 +67,10 @@ jobs:
 
       # Tests use fakes for models, labs and Valkey: no network, no cost.
       - name: Run unit tests
-        run: pytest tests/ -v --tb=short
+        # One process for each core; the tests of one file stay together.
+        run: |
+          pip install pytest-xdist
+          pytest tests/ -n auto --dist loadfile --tb=short
 
       # End to end: the release gate action against a real studio-core and
       # a gateway with the mock provider (no GPU, no network, no cost).
