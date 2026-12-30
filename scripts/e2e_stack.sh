@@ -20,6 +20,7 @@ echo $! >"$workdir/gateway.pid"
 
 export GATEWAY_URL="http://127.0.0.1:${gateway_port}"
 export STUDIO_DATABASE_URL="sqlite+aiosqlite:///${workdir}/studio.db"
+export STUDIO_UPLOADS_DIR="${workdir}/uploads"
 (
   cd "$here"
   STUDIO_ADMIN_USERNAME=admin STUDIO_ADMIN_PASSWORD="$admin_password" \

@@ -10,3 +10,6 @@ dist/
 build/
 # Local SQLite database of studio-core
 studio.db
+
+# Uploaded files and the key of a studio that runs from this folder
+/uploads/
