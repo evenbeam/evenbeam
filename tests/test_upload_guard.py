@@ -47,7 +47,7 @@ class Files:
 
     @classmethod
     def gzip(cls) -> bytes:
-        return gzip.compress(cls.TEXT)
+        return gzip.compress(cls.TEXT, mtime=0)
 
     @staticmethod
     def pickle() -> bytes:
