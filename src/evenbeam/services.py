@@ -7,7 +7,7 @@ a run executes with the same catalog, store, finishers and events in both.
 from typing import Any
 
 from evenbeam.agents import RegistryService
-from evenbeam.archive import ArchiveService, DescriptionService
+from evenbeam.archive import ArchiveService, DescriptionService, RenameService
 from evenbeam.assets import UploadStorage
 from evenbeam.assets.agent_datasets import AgentDatasetService
 from evenbeam.assets.service import AssetService
@@ -156,6 +156,7 @@ class StudioServices:
         self.prompt_store = PromptStore(self.database, self.policy)
         self.archive = ArchiveService(self.database, self.policy)
         self.descriptions = DescriptionService(self.database, self.policy, self.archive)
+        self.names = RenameService(self.database, self.policy, self.archive)
         self.workflows = WorkflowStore(self.database, self.policy)
         self.assets = AssetService(
             self.database, self.policy, self.storage, self.suites

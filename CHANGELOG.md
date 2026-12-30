@@ -5,6 +5,7 @@
 Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 
 ### Added
+- `PUT /asset-names`: a new name for a dataset or a corpus. The gates that read the dataset by its name follow it. A corpus that a version names keeps its name.
 - **Steps**: a version can have steps before its answer (`steps`): a document search or another model. A prompt uses the output of an earlier step with its name in braces. The hash of a version without steps does not change.
 - The dataset of an agent needs only the fields that its version reads: an agent that searches its documents needs no `context`. An upload can name the fields that every row must have (`fields`).
 - A gate sends each question through all steps (node `agent_flow`). The last answer decides. The summary has the errors, the time and the wrong answers of each step (`steps`). The dataset field `expected_source` tells if a search found the right document.

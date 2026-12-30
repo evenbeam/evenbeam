@@ -147,7 +147,9 @@ class StudioApp(StudioServices):
             PromptRoutes(self.prompt_store, self.prompts, self.authenticator),
             NodeRoutes(self.catalog, self.authenticator),
             RunRoutes(self.runs, self.stream, self.authenticator),
-            ArchiveRoutes(self.archive, self.descriptions, self.authenticator),
+            ArchiveRoutes(
+                self.archive, self.descriptions, self.names, self.authenticator
+            ),
             WorkflowRoutes(self.workflows, self.authenticator),
             ProviderRoutes(self.providers, self.authenticator),
             OperationRoutes(self.operation, self.queue, self.authenticator),

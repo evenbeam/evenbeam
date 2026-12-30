@@ -5,7 +5,10 @@ from .models import (
     ArchiveKind,
     Described,
     DescriptionChange,
+    NameChange,
+    Named,
 )
+from .rename import RenameService
 from .service import ArchiveService
 
 __all__ = [
@@ -16,4 +19,7 @@ __all__ = [
     "Described",
     "DescriptionChange",
     "DescriptionService",
+    "NameChange",
+    "Named",
+    "RenameService",
 ]

@@ -5,6 +5,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
+from evenbeam.assets.models import ASSET_NAME
+
 
 class ArchiveKind(StrEnum):
     AGENT = "agent"
@@ -47,6 +49,17 @@ class DescriptionChange(BaseModel):
     kind: DescribedKind
     key: str = Field(min_length=1, max_length=64)
     description: str = Field(max_length=2000)
+
+
+class NameChange(BaseModel):
+    """A new name for a dataset or a corpus."""
+
+    key: str = Field(min_length=1, max_length=64)
+    name: str = Field(pattern=ASSET_NAME)
+
+
+class Named(NameChange):
+    """What is saved now."""
 
 
 class Described(DescriptionChange):
