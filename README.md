@@ -13,7 +13,7 @@ This repository is the control plane: projects, teams, an agent registry with im
 
 > This README uses ASD-STE100 Simplified Technical English.
 
-![Workflow Studio: a release gate as a graph, after a run](docs/workflow-studio.png "Workflow Studio")
+![Studio: the steps of an agent, with one tried question](docs/workflow-studio.png "Agent flow in the Studio")
 
 | Fleet | Agent | Gate run |
 | --- | --- | --- |
