@@ -5,6 +5,7 @@
 Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 
 ### Added
+- An agent flow and a test workflow with the same name are not two versions of one workflow: the second one gets 409.
 - `PUT /asset-names`: a new name for a dataset or a corpus. The gates that read the dataset by its name follow it. A corpus that a version names keeps its name.
 - **Steps**: a version can have steps before its answer (`steps`): a document search or another model. A prompt uses the output of an earlier step with its name in braces. The hash of a version without steps does not change.
 - The dataset of an agent needs only the fields that its version reads: an agent that searches its documents needs no `context`. An upload can name the fields that every row must have (`fields`).

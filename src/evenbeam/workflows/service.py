@@ -167,6 +167,22 @@ class WorkflowStore:
             record = await self._version_record(session, row)
             return WorkflowVersionCreated(created=True, **record.model_dump())
 
+    async def _check_kind(
+        self, session: AsyncSession, workflow: WorkflowRow, latest: int, new: Workflow
+    ) -> None:
+        """The flow of an agent and a test workflow are never two versions of
+        one workflow, also when the user gives them the same name."""
+        if not latest:
+            return
+        row = await self._version(session, workflow.id, latest)
+        if self._is_flow(WorkflowFile.loads(row.yaml)) != self._is_flow(new):
+            kind = "a test workflow" if self._is_flow(new) else "an agent flow"
+            raise ConflictError(f"'{workflow.name}' is the name of {kind}")
+
+    @staticmethod
+    def _is_flow(workflow: Workflow) -> bool:
+        return [node.type for node in workflow.nodes] == ["agent_flow"]
+
     @staticmethod
     def content_hash(workflow: Workflow) -> str:
         text = json.dumps(workflow.model_dump(mode="json"), sort_keys=True)
@@ -188,6 +204,7 @@ class WorkflowStore:
             or 0
         ) + 1
         SaveOrder.check(number - 1, body.known_version)
+        await self._check_kind(session, workflow, number - 1, body.workflow)
         row = WorkflowVersionRow(
             workflow_id=workflow.id,
             number=number,

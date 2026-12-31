@@ -1,6 +1,7 @@
 import asyncio
 import copy
 from datetime import UTC, datetime, timedelta
+from typing import ClassVar
 
 import pytest
 from engine_fakes import FakeCatalog
@@ -277,3 +278,40 @@ class TestRunComparer:
         comparison = RunComparer().compare(a, b)
 
         assert (comparison.only_a, comparison.only_b) == (["gate"], ["judge"])
+
+
+class TestWorkflowKinds:
+    FLOW: ClassVar[dict] = {
+        "name": "pipeline",
+        "nodes": [
+            {
+                "id": "agent",
+                "type": "agent_flow",
+                "config": {
+                    "flow": {
+                        "steps": [
+                            {
+                                "kind": "model",
+                                "name": "answer",
+                                "model": "m",
+                                "template": "{question}",
+                            }
+                        ]
+                    }
+                },
+            }
+        ],
+        "edges": [],
+    }
+
+    def test_an_agent_flow_is_not_a_version_of_a_test_workflow(self, studio):
+        client, _ = studio
+        saved = Saved.create(client)
+
+        refused = client.post(
+            f"{WORKFLOWS}/{saved['id']}/versions", json={"workflow": self.FLOW}
+        )
+
+        assert refused.status_code == 409
+        assert "is the name of a test workflow" in refused.text
+        assert client.get(f"{WORKFLOWS}/{saved['id']}").json()["latest"]["number"] == 1
