@@ -1,5 +1,7 @@
 """Models of the observability report."""
 
+from datetime import datetime
+
 from pydantic import BaseModel
 
 from evenbeam.system import RunCounts
@@ -40,6 +42,14 @@ class ProjectUse(BaseModel):
     tokens: int
 
 
+class HourUse(BaseModel):
+    """The model use of one hour in the projects that the user opens."""
+
+    at: datetime
+    requests: int
+    tokens: int
+
+
 class ObservabilityReport(BaseModel):
     """Platform admins and auditors read the whole platform. Another user
     reads the use of the projects that they can open, and nothing of others."""
@@ -47,6 +57,8 @@ class ObservabilityReport(BaseModel):
     platform: bool
     reachable: bool
     projects: list[ProjectUse]
+    # The last 24 hours, oldest first; the last one is not over yet.
+    hours: list[HourUse] = []
     # The days that ``projects`` counts, today too (UTC).
     days: int
     # Counters and histograms start with the gateway process.

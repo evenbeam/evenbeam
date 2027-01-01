@@ -2,10 +2,12 @@
 
 import json
 import logging
+from typing import Any
 
 from sqlalchemy import select
 
 from evenbeam.auth import AccessPolicy, Principal
+from evenbeam.client.gateway import GatewayChatClient
 from evenbeam.client.lab_cost import LabCost
 from evenbeam.db import Database
 from evenbeam.db.tables import RunRow
@@ -40,6 +42,7 @@ class EstimateService:
         gates: GateService,
         providers: ProviderService,
         quotas: QuotaService,
+        gateway: GatewayChatClient,
     ) -> None:
         self._database = database
         self._scope = ProjectScope(policy)
@@ -48,6 +51,7 @@ class EstimateService:
         self._gates = gates
         self._providers = providers
         self._quotas = quotas
+        self.gateway = gateway
 
     async def of(
         self, principal: Principal, project: str | None, body: EstimateRequest
@@ -75,6 +79,7 @@ class EstimateService:
         )
         for work, priced in zip(works, usage.models, strict=True):
             work.provider, work.cost = priced.provider or "", priced.cost
+        await self._sleepers(works)
         return Estimate(
             calls=sum(work.calls for work in works),
             tokens=usage.prompt_tokens + usage.completion_tokens,
@@ -85,6 +90,24 @@ class EstimateService:
             models=works,
             tokens_left=await self._quotas.tokens_left(principal, project_id),
         )
+
+    async def _sleepers(self, works: list[ModelWork]) -> None:
+        tags = {item.get("name"): item for item in await self.gateway.tags() or []}
+        local = {name: tag for name, tag in tags.items() if self._is_local(tag)}
+        asked = [work for work in works if work.model in local]
+        awake = await self.gateway.awake() if asked else None
+        if awake is None:
+            return
+        for work in asked:
+            # An alias is in memory with the name of its model.
+            upstream = local[work.model].get("model") or work.model
+            names = {work.model, upstream, f"{upstream}:latest"}
+            work.asleep = not names & awake
+
+    @staticmethod
+    def _is_local(tag: dict[str, Any]) -> bool:
+        provider = (tag.get("details") or {}).get("provider", "ollama")
+        return provider == "ollama" and not tag.get("remote_host")
 
     def _lab(self, body: EstimateRequest) -> bool:
         """Does a lab make prompts of its own in this work?"""

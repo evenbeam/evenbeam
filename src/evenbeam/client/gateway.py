@@ -114,6 +114,17 @@ class GatewayChatClient:
         except (httpx.HTTPError, ValueError, AttributeError):
             return None
 
+    async def awake(self) -> set[str] | None:
+        """The local models that are in memory now. None: nobody knows (the
+        local server is off, or the gateway is older)."""
+        try:
+            response = await self._client.get("/api/ps", timeout=5.0)
+            response.raise_for_status()
+            models = response.json().get("models", [])
+            return {str(item["name"]) for item in models}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
     async def load(self, model: str) -> None:
         """Bring a local model into memory. It asks nothing: a model of a
         provider has nothing to load, and the gateway does not call it."""

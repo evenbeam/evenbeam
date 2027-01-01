@@ -1,4 +1,5 @@
 from gate_setup import GateStudio
+from node_fakes import FakeModelDirectory
 
 QUOTA = "/api/v1/projects/support/quota"
 SET = "/api/v1/admin/projects/support/quota"
@@ -100,6 +101,24 @@ class TestTheLastTokens:
 
 class TestEstimate:
     URL = "/api/v1/estimates?project=support"
+
+    def test_a_sleeping_model_is_named(self, tmp_path):
+        with GateStudio.open(tmp_path) as gates:
+            directory = FakeModelDirectory()
+            gates.studio.estimates.gateway = directory
+            work = {"questions": [{"model": m} for m in ("good", "fast", "cloud")]}
+            asleep = []
+            for loaded in (None, set(), {"good"}, {"good:latest"}):
+                directory.loaded = loaded
+                answer = gates.admin.post(self.URL, json=work).json()
+                found = {one["model"]: one["asleep"] for one in answer["models"]}
+                asleep.append([found[m] for m in ("good", "fast", "cloud")])
+        assert asleep == [
+            [None, None, None],
+            [True, True, None],  # "fast" is an alias of "good"
+            [False, False, None],
+            [False, False, None],
+        ]
 
     def test_a_gate_tells_its_calls_before_it_starts(self, tmp_path):
         with GateStudio.open(tmp_path) as gates:

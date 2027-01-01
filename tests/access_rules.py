@@ -106,6 +106,7 @@ class AccessRules:
         GET /system/status  GET /models  GET /me  POST /me/tour-seen
         GET /me/password-links  GET /projects  GET /teams  GET /suites
         GET /suites/{name}  GET /revalidation/nights  GET /datasets
+        GET /revalidation/versions
         GET /datasets/sample  GET /observability  GET /nodes
         POST /workflows/validate
     """

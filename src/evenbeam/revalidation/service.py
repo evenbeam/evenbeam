@@ -45,6 +45,8 @@ from .models import (
     ProductionVersion,
     RevalidationEntry,
     RevalidationOutcome,
+    VersionNight,
+    VersionNights,
 )
 
 logger = logging.getLogger(__name__)
@@ -312,6 +314,48 @@ class RevalidationService:
             ]
         summary = self._summary(night, username, [e.outcome.value for e in entries])
         return NightReport(**summary.model_dump(), entries=entries)
+
+    async def versions(
+        self, principal: Principal, limit: int = 14
+    ) -> list[VersionNights]:
+        """The production versions of the projects whose gates the user
+        reads, each with its last ``limit`` checks."""
+        found = []
+        async with self._database.session() as session:
+            readable = set(await self._readable(session, principal))
+            for version in await self._production():
+                if version.project_id not in readable:
+                    continue
+                rows = await session.execute(
+                    select(RevalidationRow, RevalidationNightRow, GateRunRow.verdict)
+                    .join(
+                        RevalidationNightRow,
+                        RevalidationNightRow.id == RevalidationRow.night_id,
+                    )
+                    .outerjoin(GateRunRow, GateRunRow.id == RevalidationRow.gate_run_id)
+                    .where(RevalidationRow.agent_version_id == version.version_id)
+                    .order_by(RevalidationNightRow.started_at.desc())
+                    .limit(limit)
+                )
+                nights = [
+                    VersionNight(
+                        night_id=night.id,
+                        started_at=night.started_at,
+                        outcome=RevalidationOutcome(entry.outcome),
+                        reason=entry.reason,
+                        gate_id=entry.gate_run_id,
+                        verdict=verdict,
+                    )
+                    for entry, night, verdict in rows.tuples()
+                ]
+                found.append(
+                    VersionNights(
+                        project=version.project,
+                        version=version.ref,
+                        nights=nights[::-1],
+                    )
+                )
+        return found
 
     @staticmethod
     def _summary(

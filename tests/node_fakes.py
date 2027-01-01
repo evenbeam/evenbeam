@@ -216,12 +216,17 @@ class FakeModelDirectory:
         # None: any name is fine. A list: only these models exist.
         self.served: list[str] | None = None
         self.digests = {"good": "sha256:aaa", "bad": "sha256:bbb"}
+        # The models in memory; None: the gateway does not say.
+        self.loaded: set[str] | None = None
 
     async def models(self) -> list[str] | None:
         return self.served
 
     async def model_providers(self) -> dict[str, str]:
         return {"good": "ollama", "bad": "ollama", "fast": "ollama"}
+
+    async def awake(self) -> set[str] | None:
+        return self.loaded
 
     async def tags(self) -> list[dict]:
         models = [

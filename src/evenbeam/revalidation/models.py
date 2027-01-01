@@ -42,6 +42,25 @@ class NightReport(NightSummary):
     entries: list[RevalidationEntry]
 
 
+class VersionNight(BaseModel):
+    """What one check did with one version."""
+
+    night_id: int
+    started_at: datetime
+    outcome: RevalidationOutcome
+    reason: str
+    gate_id: int | None
+    verdict: str | None
+
+
+class VersionNights(BaseModel):
+    """A production version and its last checks, oldest first."""
+
+    project: str
+    version: str
+    nights: list[VersionNight]
+
+
 class PendingChange(BaseModel):
     """A production version whose inputs differ now from its last gate."""
 

@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.client.gateway import GatewayChatClient
 from evenbeam.db import Database
-from evenbeam.db.tables import ProjectRow, ProjectUsageRow
+from evenbeam.db.tables import ModelUsageRow, ProjectRow, ProjectUsageRow
 from evenbeam.projects import ProjectScope
 from evenbeam.runs import RunStore
 from evenbeam.system import RunCounts
@@ -19,6 +19,7 @@ from evenbeam.system import RunCounts
 from .histogram import Histogram
 from .models import (
     GatewayTotals,
+    HourUse,
     LatencyRow,
     ObservabilityReport,
     ProjectUse,
@@ -46,6 +47,35 @@ class ObservabilityService:
         self._policy = policy
 
     async def report(self, principal: Principal) -> ObservabilityReport:
+        report = await self._report(principal)
+        report.hours = await self._hours(principal)
+        return report
+
+    async def _hours(self, principal: Principal) -> list[HourUse]:
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        hours = [now - timedelta(hours=back) for back in range(23, -1, -1)]
+        async with self._database.session() as session:
+            rows = await session.execute(
+                select(
+                    ModelUsageRow.day,
+                    ModelUsageRow.hour,
+                    func.sum(ModelUsageRow.requests),
+                    func.sum(ModelUsageRow.tokens),
+                )
+                .where(
+                    ModelUsageRow.project_id.in_(ProjectScope.open_query(principal)),
+                    ModelUsageRow.day >= hours[0].date(),
+                )
+                .group_by(ModelUsageRow.day, ModelUsageRow.hour)
+            )
+            used = {(day, hour): (calls, tokens) for day, hour, calls, tokens in rows}
+        found = []
+        for at in hours:
+            calls, tokens = used.get((at.date(), at.hour), (0, 0))
+            found.append(HourUse(at=at, requests=calls, tokens=tokens))
+        return found
+
+    async def _report(self, principal: Principal) -> ObservabilityReport:
         projects = await self._projects(principal)
         text = await self._gateway.metrics()
         if not self._reads_platform(principal):

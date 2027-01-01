@@ -60,6 +60,9 @@ class ModelWork(BaseModel):
     provider: str = ""
     # None: no price is set for the provider.
     cost: float | None = None
+    # A local model that is not in memory: its first answer waits until it
+    # is. None: nobody knows, or a provider has the model.
+    asleep: bool | None = None
 
     def part(self, left: int, of: int) -> "ModelWork":
         """This work when only ``left`` of ``of`` calls are missing."""

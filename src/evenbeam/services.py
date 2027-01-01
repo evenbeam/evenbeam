@@ -222,6 +222,7 @@ class StudioServices:
             self.gates,
             self.providers,
             self.quotas,
+            self.chat_client,
         )
         self.trials = TrialService(
             self.database, self.policy, self.chat_client, self.providers, self.quotas

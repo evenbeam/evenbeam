@@ -67,8 +67,9 @@ class WorkflowWork:
                     self._lab(lab.LAB, lab.PATH, config, config.get("model") or "")
 
     def _generate(self, node: WorkflowNode) -> None:
-        model, prompt = self._above(node, "model_ref"), self._above(
-            node, "prompt_template"
+        model, prompt = (
+            self._above(node, "model_ref"),
+            self._above(node, "prompt_template"),
         )
         if model is None or prompt is None:
             return

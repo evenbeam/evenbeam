@@ -107,6 +107,14 @@ class TestObservability:
         assert report.totals.rejected == 3
         assert report.rejections[0].reason == "rate_limit"
 
+    def test_the_last_24_hours(self, gates):
+        before = gates.admin.get("/api/v1/observability").json()["hours"]
+        gates.gate(gates.version("good"))
+        after = gates.admin.get("/api/v1/observability").json()["hours"]
+        assert (len(before), sum(hour["tokens"] for hour in before)) == (24, 0)
+        assert sum(hour["requests"] for hour in after) == gates.models.calls
+        assert [hour["at"] for hour in after] == sorted(hour["at"] for hour in after)
+
     def test_without_a_gateway_the_report_says_so(self, gates):
         report = gates.users["viewer"].get("/api/v1/observability").json()
         assert report["reachable"] is False
