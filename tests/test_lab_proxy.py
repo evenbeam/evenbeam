@@ -8,6 +8,8 @@ import pytest
 from studio_client import StudioTestClient
 from team_world import Team
 
+from evenbeam.client.labs import LabClient
+
 SUPPORT = {"project": "support"}
 
 
@@ -16,11 +18,14 @@ class FakeLabs:
 
     def __init__(self) -> None:
         self.calls: list[httpx.Request] = []
+        # What the lab says about its own model calls.
+        self.usage: dict[str, str] = {}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
         return httpx.Response(
             200,
+            headers=self.usage,
             json={"path": request.url.path, "query": str(request.url.query, "utf-8")},
         )
 
@@ -49,6 +54,27 @@ class TestLabProxy:
         assert response.status_code == 200
         assert response.json() == {"path": "/run", "query": "n=5"}
         assert json.loads(labs.calls[0].content) == {"prompt": "Hi", "model": "mock"}
+
+    def test_ten_model_calls_cost_ten_of_the_quota(self, world):
+        team, labs, _ = world
+        team.give("support", "can", "engineer")
+        limit = {"requests_per_day": 15, "tokens_per_day": None}
+        team.admin.put("/api/v1/admin/projects/support/quota", json=limit)
+        labs.usage = {LabClient.CALLS: "10", LabClient.TOKENS: "500"}
+
+        def run():
+            return team["can"].post(
+                "/api/v1/labs/prompt/run", params=SUPPORT, json={"prompt": "Hi"}
+            )
+
+        def used():
+            return team["can"].get("/api/v1/projects/support/quota").json()
+
+        assert run().status_code == 200
+        assert (used()["requests_today"], used()["tokens_today"]) == (10, 500)
+        assert run().status_code == 200
+        assert run().status_code == 429
+        assert len(labs.calls) == 2
 
     def test_viewer_reads_but_does_not_run(self, world):
         """S8."""
