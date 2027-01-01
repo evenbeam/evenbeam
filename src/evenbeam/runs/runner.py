@@ -120,7 +120,7 @@ class RunRunner:
         async with self._store.database.session() as session:
             project = await self._store.project_of(session, run_id)
             started_by = await self._store.started_by(session, run_id)
-        LabSpace.enter(project.id)
+        LabSpace.enter(project.id, LabSpace.run(run_id))
         if self.meter is not None:
             spender = Spender(project_id=project.id, user_id=started_by)
             Spending.enter(spender, self.meter)

@@ -184,6 +184,23 @@ class TestLabRequests:
         assert response.status_code == 404
         assert labs.calls == []
 
+    def test_lab_knows_the_person_from_the_studio(self, world):
+        team, labs, _ = world
+        team.give("support", "can", "engineer")
+        forged = {"X-Evenbeam-Owner": "user-1", "X-Evenbeam-Project": "1"}
+        for name in ("lena", "can"):
+            team[name].post(
+                "/api/v1/labs/memory/chat",
+                params=SUPPORT,
+                json={"session_id": "s", "message": "Hi"},
+                headers=forged,
+            )
+        first, second = (call.headers for call in labs.calls)
+        assert first["X-Evenbeam-Project"] == second["X-Evenbeam-Project"] != "1"
+        owners = {first["X-Evenbeam-Owner"], second["X-Evenbeam-Owner"]}
+        assert len(owners) == 2
+        assert "user-1" not in owners
+
 
 class TestLabUploads:
     URL = "/api/v1/labs/rag/extract-document"

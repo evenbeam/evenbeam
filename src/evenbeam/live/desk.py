@@ -78,7 +78,7 @@ class QuestionDesk:
         await self._providers.check(principal, project_id, set(flow.models()))
         payer = principal if for_person else None
         await self._quotas.check(payer, project_id)
-        LabSpace.enter(project_id)
+        LabSpace.enter(project_id, LabSpace.user(principal.user_id))
         spender = Spender(
             project_id=project_id, user_id=payer.user_id if payer else None
         )

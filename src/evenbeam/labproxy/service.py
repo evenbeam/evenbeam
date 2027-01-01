@@ -101,7 +101,7 @@ class LabProxyService:
                 f"{base}/{path}",
                 params=query,
                 # The lab keeps what it learns apart for each project.
-                headers=LabSpace.of(project_id),
+                headers=LabSpace.of(project_id, LabSpace.user(principal.user_id)),
                 **self._content(body),
             )
             if not safe:

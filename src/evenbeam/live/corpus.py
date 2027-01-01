@@ -67,7 +67,7 @@ class CorpusService:
     ) -> DocumentPieces:
         project_id, sha = await self._assets.corpus(principal, asset_id, number)
         await self._desk.check_lab()
-        LabSpace.enter(project_id)
+        LabSpace.enter(project_id, LabSpace.user(principal.user_id))
         step = SearchStep(
             name="search",
             corpus_ref=sha,
