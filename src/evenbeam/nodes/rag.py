@@ -10,6 +10,7 @@ import hashlib
 import json
 from typing import Any
 
+from evenbeam_sdk.untrusted import UntrustedText
 from pydantic import Field, model_validator
 
 from evenbeam.client.errors import NotAskedError
@@ -141,7 +142,7 @@ class FaithfulnessNode(Node):
     """
 
     PROMPT = (
-        "Context:\n{context}\n\nAnswer:\n{answer}\n\n"
+        "{rule}\n\n{context}\n\n{answer}\n\n"
         "Does the context support every claim of the answer? "
         "Reply with one word: yes or no."
     )
@@ -221,7 +222,11 @@ class FaithfulnessNode(Node):
             )
         message = ChatMessage(
             role="user",
-            content=self.PROMPT.format(context=context_text, answer=row.output),
+            content=self.PROMPT.format(
+                rule=UntrustedText.RULE,
+                context=UntrustedText.block("context", context_text),
+                answer=UntrustedText.block("answer", str(row.output)),
+            ),
         )
         async with limit:
             try:

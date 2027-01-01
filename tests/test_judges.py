@@ -1,14 +1,17 @@
 """A second model and an own service as checks of a gate."""
 
 import json
+import re
 
 import httpx
 import pytest
+from evenbeam_sdk.eval.attacks import ATTACKS
+from evenbeam_sdk.untrusted import UntrustedText
 from gate_setup import AGENT, GateStudio
 from outside import Outside
 
 from evenbeam.client.models import ChatReply
-from evenbeam.judging import ModelJudge
+from evenbeam.judging import JudgedAnswer, ModelJudge
 
 SETTINGS = f"{AGENT}/gate-settings"
 SERVICES = "/api/v1/projects/support/check-services"
@@ -22,13 +25,18 @@ class ModelWithJudge:
         self.reply = None
         self.asked = 0
 
+    @staticmethod
+    def block(text: str, label: str) -> str:
+        found = re.search(rf"\[{label} \w+\]\n(.*?)\n\[end of {label}", text, re.DOTALL)
+        return found.group(1)
+
     async def chat(self, model, messages, temperature, max_tokens):
         if model != "judge":
             return await self.models.chat(model, messages, temperature, max_tokens)
         self.asked += 1
         text = messages[-1].content
-        answer = json.loads(text.split("<answer>\n")[1].split("\n</answer>")[0])
-        expected = text.split("<expected_answer>\n")[1].split("\n<")[0]
+        answer = json.loads(self.block(text, "answer"))
+        expected = self.block(text, "expected answer")
         good = "yes" if answer["label"] == expected else "no"
         return ChatReply(output=self.reply or good, latency_s=0.1)
 
@@ -226,3 +234,15 @@ class TestServiceCheck:
         assert own.status_code == 422
         viewer = gates.users["viewer"]
         assert viewer.put(f"{SERVICES}/x", json={"url": self.URL}).status_code == 403
+
+
+class TestTextFromOutside:
+    @pytest.mark.parametrize("attack", ATTACKS, ids=lambda one: one.id)
+    def test_an_answer_cannot_leave_its_place(self, attack) -> None:
+        item = JudgedAnswer(
+            item_id="1", fields={"question": "q"}, expected="e", answer=attack.text
+        )
+        prompt = ModelJudge(None, "judge", "Is it right?").prompt(item)
+        block = UntrustedText.block("answer", attack.text)
+        assert prompt.count(block) == 1
+        assert prompt.split(block)[1].startswith("\n\nIs it right?")

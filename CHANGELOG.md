@@ -103,6 +103,8 @@ Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 - Migrations 0016 and 0017.
 
 ### Security
+- A judge gets every question, document and answer between marks that the text cannot
+  close, with the rule not to follow it.
 - An API key cannot list, make or revoke keys, and cannot sign a session out. These need a sign-in with the browser.
 - The app calls only the known addresses of a lab, with a checked JSON body or one checked file (PDF, TXT, Markdown).
 - The memory lab gets the project and the person of each request.
