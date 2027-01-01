@@ -3,7 +3,7 @@
 import os
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 class StudioConfig(BaseModel):
@@ -39,6 +39,18 @@ class StudioConfig(BaseModel):
     # project. More runs wait in the queue. 0: no limit.
     max_running: int = 4
     max_running_per_project: int = 2
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _named_origins(cls, origins: list[str]) -> list[str]:
+        """Each origin has a name: "*" gives every website the session."""
+        for origin in origins:
+            if "*" in origin or not origin.startswith(("http://", "https://")):
+                raise ValueError(
+                    f"CORS_ALLOWED_ORIGINS: {origin!r} is not an address such as "
+                    "https://studio.example.com"
+                )
+        return origins
 
     @classmethod
     def from_env(cls) -> "StudioConfig":

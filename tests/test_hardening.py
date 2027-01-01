@@ -4,6 +4,7 @@ import pytest
 from engine_fakes import FakeCatalog
 from studio_client import StudioTestClient
 
+from evenbeam.config.settings import StudioConfig
 from evenbeam.hardening import BodyLimit
 
 
@@ -48,3 +49,13 @@ class TestApiPages:
         for shown, status in ((True, 200), (False, 404)):
             with StudioTestClient.admin(tmp_path, api_docs=shown) as (client, _):
                 assert client.get(path).status_code == status
+
+    @pytest.mark.parametrize("origins", ["*", "https://*.example.com", "null"])
+    def test_an_origin_for_everybody_stops_the_start(self, monkeypatch, origins):
+        monkeypatch.setenv("CORS_ALLOWED_ORIGINS", origins)
+        with pytest.raises(ValueError, match="CORS_ALLOWED_ORIGINS"):
+            StudioConfig.from_env()
+
+    def test_a_named_origin_is_kept(self, monkeypatch):
+        monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://a.example.com, ")
+        assert StudioConfig.from_env().cors_origins == ["https://a.example.com"]
