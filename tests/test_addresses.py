@@ -1,13 +1,23 @@
 """An address stays in logs, in the history of a browser and at a proxy, so
 no route may take a secret or free text in it."""
 
+from typing import ClassVar
+
 import pytest
 from studio_client import StudioTestClient
 
 
 class TestAddresses:
-    SECRET = {"token", "password", "key", "secret", "api_key"}
-    FREE_TEXT = {"search", "find", "text", "q", "question", "email", "message"}
+    SECRET: ClassVar[set[str]] = {"token", "password", "key", "secret", "api_key"}
+    FREE_TEXT: ClassVar[set[str]] = {
+        "search",
+        "find",
+        "text",
+        "q",
+        "question",
+        "email",
+        "message",
+    }
 
     @pytest.fixture(scope="class")
     def paths(self, tmp_path_factory):

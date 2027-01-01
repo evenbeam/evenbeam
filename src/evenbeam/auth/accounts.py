@@ -19,6 +19,7 @@ from .credentials import Passwords, Tokens
 from .links import PasswordLinkService
 from .models import PasswordChange, Principal, ProfileUpdate, UserRecord
 from .throttle import LoginThrottle
+from .two_step import TwoStep
 
 
 class AccountService:
@@ -39,7 +40,7 @@ class AccountService:
         async with self._database.session() as session, session.begin():
             user = await self._find(session, username)
             if user.is_active == active:
-                return UserRecord.model_validate(user, from_attributes=True)
+                return TwoStep.record_of(user)
             user.is_active = active
             revoked = 0
             if not active:
@@ -53,7 +54,7 @@ class AccountService:
                 f"user:{username}",
                 detail={} if active else {"revoked_keys": revoked},
             )
-            return UserRecord.model_validate(user, from_attributes=True)
+            return TwoStep.record_of(user)
 
     async def set_admin(
         self, principal: Principal, username: str, admin: bool
@@ -72,7 +73,7 @@ class AccountService:
                     "user.admin_give" if admin else "user.admin_take",
                     f"user:{username}",
                 )
-            return UserRecord.model_validate(user, from_attributes=True)
+            return TwoStep.record_of(user)
 
     async def set_auditor(
         self, principal: Principal, username: str, auditor: bool
@@ -88,7 +89,7 @@ class AccountService:
                     "user.auditor_give" if auditor else "user.auditor_take",
                     f"user:{username}",
                 )
-            return UserRecord.model_validate(user, from_attributes=True)
+            return TwoStep.record_of(user)
 
     async def sign_out(self, principal: Principal, username: str) -> None:
         """End every session of a user, for example when somebody else has

@@ -13,6 +13,7 @@ from evenbeam.providers import GatewayAdminClient, GatewayRefusedError
 ADMIN = "/api/v1/admin"
 KEY = "gsk_a_secret_of_the_admin"
 OPERATION = {
+    "admin_two_step": False,
     "nightly_on": True,
     "nightly_hour_utc": 5,
     "max_running": 6,

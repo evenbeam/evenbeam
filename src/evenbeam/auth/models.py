@@ -160,6 +160,8 @@ class UserRecord(BaseModel):
     is_admin: bool
     is_auditor: bool = False
     is_active: bool
+    # Signs in with a code of the phone too.
+    two_step: bool = False
 
 
 class UserUpdate(BaseModel):

@@ -103,6 +103,7 @@ Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 - Migrations 0016 and 0017.
 
 ### Security
+- `API_DOCS=false` closes the pages `/docs`, `/redoc` and `/openapi.json`.
 - A judge gets every question, document and answer between marks that the text cannot
   close, with the rule not to follow it.
 - An API key cannot list, make or revoke keys, and cannot sign a session out. These need a sign-in with the browser.

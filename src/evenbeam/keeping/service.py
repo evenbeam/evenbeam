@@ -282,6 +282,7 @@ class KeepingService:
                 await session.execute(delete(table).where(table.user_id == user_id))
             user.username = user.display_name = f"deleted-{user_id}"
             user.password_hash = None
+            user.two_step = None
             user.is_admin = user.is_auditor = False
             AuditLog.add(
                 session, principal.user_id, "user.erase", f"user:deleted-{user_id}"

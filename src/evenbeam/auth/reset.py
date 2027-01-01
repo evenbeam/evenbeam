@@ -15,9 +15,9 @@ from evenbeam.errors import StudioError
 from evenbeam.outbound import SecretBox
 
 from .accounts import AccountService
+from .attempts import MemoryAttemptLog, ValkeyAttemptLog
 from .credentials import Passwords
 from .models import PasswordReset
-from .attempts import MemoryAttemptLog, ValkeyAttemptLog
 from .throttle import LoginThrottle
 
 

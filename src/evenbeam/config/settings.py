@@ -21,6 +21,8 @@ class StudioConfig(BaseModel):
     uploads_dir: str = "uploads"
     # True behind HTTPS: the browser then sends the cookies only over TLS.
     cookie_secure: bool = False
+    # The pages /docs, /redoc and /openapi.json. They need no sign-in.
+    api_docs: bool = True
     # The first platform admin, created at start when no user exists.
     admin_username: str | None = None
     admin_password: str | None = None
@@ -51,6 +53,11 @@ class StudioConfig(BaseModel):
             "1",
             "true",
             "yes",
+        }
+        config.api_docs = os.getenv("API_DOCS", "true").lower() not in {
+            "0",
+            "false",
+            "no",
         }
         config.admin_username = os.getenv("STUDIO_ADMIN_USERNAME") or None
         config.admin_password = os.getenv("STUDIO_ADMIN_PASSWORD") or None

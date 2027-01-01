@@ -40,3 +40,11 @@ class TestHardening:
             "/api/v1/me", headers={"Origin": "http://localhost:3000"}
         ).headers
         assert "access-control-allow-origin" not in headers
+
+
+class TestApiPages:
+    @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+    def test_the_switch(self, tmp_path, path: str) -> None:
+        for shown, status in ((True, 200), (False, 404)):
+            with StudioTestClient.admin(tmp_path, api_docs=shown) as (client, _):
+                assert client.get(path).status_code == status

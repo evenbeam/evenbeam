@@ -67,10 +67,16 @@ class TestSealed:
 
     @staticmethod
     async def make_plain(studio) -> None:
+        """The rows as an earlier release wrote them. The rule that an audit
+        entry cannot change is off only for this, and on for the Sealer."""
+        rule = "SELECT sql FROM sqlite_master WHERE name = 'audit_log_no_change'"
         async with studio.database.session() as session, session.begin():
+            create = await session.scalar(text(rule))
             for statement in (
+                "DROP TRIGGER audit_log_no_change",
                 "UPDATE users SET display_name = 'Old Name' WHERE username = 'lena'",
                 "UPDATE audit_log SET reason = 'old reason', detail = '{\"a\": 1}'",
                 "DELETE FROM app_settings",
+                create,
             ):
                 await session.execute(text(statement))

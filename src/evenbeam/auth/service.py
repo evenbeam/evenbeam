@@ -65,7 +65,7 @@ class AuthService:
     async def list_users(self) -> list[UserRecord]:
         async with self._database.session() as session:
             rows = await session.scalars(select(UserRow).order_by(UserRow.username))
-            return [self._user_record(row) for row in rows]
+            return [TwoStep.record_of(row) for row in rows]
 
     async def create_user(self, user: UserCreate, actor_id: int | None) -> UserRecord:
         async with self._database.session() as session, session.begin():
@@ -92,7 +92,7 @@ class AuthService:
                 f"user:{user.username}",
                 detail={"is_admin": user.is_admin, "is_auditor": user.is_auditor},
             )
-            return self._user_record(row)
+            return TwoStep.record_of(row)
 
     async def ensure_admin(self, username: str, password: str) -> bool:
         """Create the first admin when no user exists. True if created."""
@@ -412,17 +412,6 @@ class AuthService:
         # SQLite returns naive datetimes; they are stored in UTC.
         aware = moment if moment.tzinfo else moment.replace(tzinfo=UTC)
         return aware <= datetime.now(UTC)
-
-    @staticmethod
-    def _user_record(row: UserRow) -> UserRecord:
-        return UserRecord(
-            id=row.id,
-            username=row.username,
-            display_name=row.display_name,
-            is_admin=row.is_admin,
-            is_auditor=row.is_auditor,
-            is_active=row.is_active,
-        )
 
     @staticmethod
     def _key_record(row: ApiKeyRow, project: str | None = None) -> ApiKeyRecord:

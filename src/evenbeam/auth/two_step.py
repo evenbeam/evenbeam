@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from evenbeam.db.tables import UserRow
 
 from .credentials import Tokens
+from .models import UserRecord
 from .totp import Totp
 
 
@@ -27,6 +28,18 @@ class TwoStep(BaseModel):
     @classmethod
     def of(cls, user: UserRow) -> Self | None:
         return cls.model_validate(user.two_step) if user.two_step else None
+
+    @classmethod
+    def record_of(cls, user: UserRow) -> UserRecord:
+        return UserRecord(
+            id=user.id,
+            username=user.username,
+            display_name=user.display_name,
+            is_admin=user.is_admin,
+            is_auditor=user.is_auditor,
+            is_active=user.is_active,
+            two_step=cls.is_on(user),
+        )
 
     @classmethod
     def is_on(cls, user: UserRow) -> bool:

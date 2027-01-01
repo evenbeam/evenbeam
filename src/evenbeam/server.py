@@ -95,6 +95,7 @@ class StudioApp(StudioServices):
             description="Workflow engine, run records and release gates",
             version=self.VERSION,
             lifespan=self._lifespan,
+            openapi_url="/openapi.json" if self.config.api_docs else None,
         )
         if self.config.cors_origins:
             app.add_middleware(
