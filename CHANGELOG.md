@@ -89,6 +89,12 @@ Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 - Migrations 0016 and 0017.
 
 ### Security
+- An API key cannot list, make or revoke keys, and cannot sign a session out. These need a sign-in with the browser.
+- The app calls only the known addresses of a lab, with a checked JSON body or one checked file (PDF, TXT, Markdown).
+- The memory lab gets the project and the person of each request.
+- Links for an invite or a new password have their code after `#`, so no server and no log gets it. **A link that was sent before this version does not work: make a new one.** The API takes the code in the body: `POST /invites/preview`, `/invites/accept`, `/password-links/preview` and `/password-links/use`.
+- `POST /assets/{id}/versions/{n}/text` is for the search in a document (was GET).
+- The attempts to sign in are counted in Valkey, so the limit stays after a restart. An attempt counts from its start: many at the same moment do not pass together.
 - A project key cannot make a key with more rights than its own.
 - The provider limits of a project are also valid in the labs and for each model in a list.
 - The wait after wrong passwords is for one account and address together. It does not close a whole office.
