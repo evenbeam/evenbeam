@@ -4,7 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from evenbeam.auth import ProjectRole, Role
+from evenbeam.auth import LinkToken, ProjectRole, Role
 
 
 class InviteCreate(BaseModel):
@@ -51,7 +51,7 @@ class InvitePreview(BaseModel):
     expires_at: datetime
 
 
-class InviteAccept(BaseModel):
+class InviteAccept(LinkToken):
     username: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{1,63}$")
     display_name: str = Field(default="", max_length=200)
     password: str = Field(min_length=12, max_length=1024)

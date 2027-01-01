@@ -152,6 +152,17 @@ class ProfileUpdate(BaseModel):
         return name
 
 
+class LinkToken(BaseModel):
+    """The secret of an invite or a password link. It travels in the body: an
+    address stays in logs and in the history of the browser."""
+
+    token: str = Field(min_length=1, max_length=200)
+
+
+class PasswordLinkUse(LinkToken):
+    password: str = Field(min_length=12, max_length=1024)
+
+
 class PasswordReset(BaseModel):
     """A new password without the old one: with a link, or from the command
     line of the server."""

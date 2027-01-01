@@ -10,13 +10,14 @@ from evenbeam.auth import (
     ApiKeyRecord,
     Authenticator,
     AuthService,
+    LinkToken,
     LoginRequest,
     MeResponse,
     PasswordChange,
     PasswordLinkPreview,
     PasswordLinkRecord,
     PasswordLinkService,
-    PasswordReset,
+    PasswordLinkUse,
     ProfileUpdate,
 )
 from evenbeam.errors import ForbiddenError
@@ -47,8 +48,8 @@ class AuthRoutes:
             ("/me/password-links", self.my_links, "GET", list[PasswordLinkRecord], 200),
             ("/me/password-links/cancel", self.cancel_link, "POST", None, 204),
             ("/me/password-links/seen", self.links_seen, "POST", None, 204),
-            ("/password-links/{token}", self.link, "GET", PasswordLinkPreview, 200),
-            ("/password-links/{token}", self.use_link, "POST", MeResponse, 200),
+            ("/password-links/preview", self.link, "POST", PasswordLinkPreview, 200),
+            ("/password-links/use", self.use_link, "POST", MeResponse, 200),
             ("/me/api-keys", self.list_keys, "GET", list[ApiKeyRecord], 200),
             ("/me/api-keys", self.create_key, "POST", ApiKeyCreated, 201),
             ("/me/api-keys/{prefix}", self.revoke_key, "DELETE", None, 204),
@@ -112,15 +113,15 @@ class AuthRoutes:
         """You read that a link changed your password."""
         await self._links.seen(await self._auth.principal(request))
 
-    async def link(self, token: str) -> PasswordLinkPreview:
-        return await self._links.preview(token)
+    async def link(self, body: LinkToken) -> PasswordLinkPreview:
+        return await self._links.preview(body.token)
 
     async def use_link(
-        self, token: str, body: PasswordReset, request: Request, response: Response
+        self, body: PasswordLinkUse, request: Request, response: Response
     ) -> MeResponse:
         """Set the own password with a link, then sign in with it."""
         address = self._auth.address(request)
-        username = await self._links.use(token, body.password, address)
+        username = await self._links.use(body.token, body.password, address)
         grant = await self._service.login(username, body.password, address)
         self._auth.set_cookies(response, grant)
         return self._policy.describe(grant.principal)

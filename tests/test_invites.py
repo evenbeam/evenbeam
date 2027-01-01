@@ -30,8 +30,8 @@ class InviteFlow:
     def accept(self, token: str, username: str, client: TestClient | None = None):
         client = client or self.guest()
         return client.post(
-            f"/api/v1/invites/{token}/accept",
-            json={"username": username, "password": PASSWORD},
+            "/api/v1/invites/accept",
+            json={"token": token, "username": username, "password": PASSWORD},
         )
 
 
@@ -41,11 +41,15 @@ def flow(team):
 
 
 class TestInviteLinks:
+    @staticmethod
+    def preview(guest: TestClient, made: dict):
+        return guest.post("/api/v1/invites/preview", json={"token": made["token"]})
+
     def test_sign_up_joins_team_and_project_and_signs_in(self, flow):
         made = flow.make(role="engineer", project="triage", project_role="reviewer")
         guest = flow.guest()
 
-        preview = guest.get(f"/api/v1/invites/{made['token']}").json()
+        preview = self.preview(guest, made).json()
         assert preview["team_name"] == "Support"
         assert preview["project_role"] == "reviewer"
 
@@ -76,7 +80,7 @@ class TestInviteLinks:
 
         revoked = flow.team["lena"].delete(f"/api/v1/teams/support/invites/{prefix}")
         assert revoked.status_code == 204
-        assert flow.guest().get(f"/api/v1/invites/{made['token']}").status_code == 404
+        assert self.preview(flow.guest(), made).status_code == 404
         assert flow.accept(made["token"], "late").status_code == 404
 
     def test_only_team_leads_and_admins_make_links(self, flow):

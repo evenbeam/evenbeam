@@ -73,7 +73,16 @@ class TestPasswords:
     def link(self, admin, username: str = "lena") -> str:
         made = admin.post(f"/api/v1/users/{username}/password-link")
         assert made.status_code == 201, made.text
-        return f"/api/v1/password-links/{made.json()['token']}"
+        return made.json()["token"]
+
+    @staticmethod
+    def look(client, token: str):
+        return client.post("/api/v1/password-links/preview", json={"token": token})
+
+    @staticmethod
+    def use(client, token: str, password: str):
+        body = {"token": token, "password": password}
+        return client.post("/api/v1/password-links/use", json=body)
 
     def test_a_link_changes_nothing_until_the_user_uses_it(self, pair):
         admin, lena, _ = pair
@@ -81,17 +90,17 @@ class TestPasswords:
         assert lena.get("/api/v1/me").status_code == 200
         assert sign_in(admin, "lena", PASSWORD) == 200
         guest = TestClient(admin.app)
-        assert guest.get(path).json()["username"] == "lena"
-        assert guest.get(path).json()["first"] is False
-        assert guest.post(path, json={"password": "short"}).status_code == 422
-        used = guest.post(path, json={"password": NEW})
+        assert self.look(guest, path).json()["username"] == "lena"
+        assert self.look(guest, path).json()["first"] is False
+        assert self.use(guest, path, "short").status_code == 422
+        used = self.use(guest, path, NEW)
         assert used.status_code == 200, used.text
         assert guest.get("/api/v1/me").json()["username"] == "lena"
         assert lena.get("/api/v1/me").status_code == 401
         assert sign_in(admin, "lena", PASSWORD) == 401
         # One time only.
-        assert guest.get(path).status_code == 404
-        assert guest.post(path, json={"password": PASSWORD}).status_code == 404
+        assert self.look(guest, path).status_code == 404
+        assert self.use(guest, path, PASSWORD).status_code == 404
         # The user sees who made the link, until they say that they read it.
         (record,) = guest.get("/api/v1/me/password-links").json()
         assert record["created_by"] == "admin" and record["used_at"]
@@ -108,23 +117,23 @@ class TestPasswords:
         assert lena.get("/api/v1/me/password-links").json()[0]["open"] is True
         assert lena.post("/api/v1/me/password-links/cancel").status_code == 204
         assert lena.post("/api/v1/me/password-links/cancel").status_code == 409
-        assert TestClient(admin.app).get(path).status_code == 404
+        assert self.look(TestClient(admin.app), path).status_code == 404
         assert sign_in(admin, "lena", PASSWORD) == 200
 
     def test_a_newer_link_or_password_stops_the_older_link(self, pair):
         admin, lena, _ = pair
         first, second = self.link(admin), self.link(admin)
         guest = TestClient(admin.app)
-        assert guest.get(first).status_code == 404
-        assert guest.get(second).status_code == 200
+        assert self.look(guest, first).status_code == 404
+        assert self.look(guest, second).status_code == 200
         lena.put("/api/v1/me/password", json={"current": PASSWORD, "password": NEW})
-        assert guest.get(second).status_code == 404
+        assert self.look(guest, second).status_code == 404
 
     def test_a_link_gets_too_old(self, pair, monkeypatch):
         admin, _, _ = pair
         monkeypatch.setattr(PasswordLinkService, "TTL", timedelta(seconds=-1))
         path = self.link(admin)
-        used = TestClient(admin.app).post(path, json={"password": NEW})
+        used = self.use(TestClient(admin.app), path, NEW)
         assert used.status_code == 404
 
     def test_links_are_for_admins_and_for_other_active_users(self, pair):
@@ -144,8 +153,8 @@ class TestPasswords:
         admin.post("/api/v1/users", json={"username": "ali"})
         path = self.link(admin, "ali")
         guest = TestClient(admin.app)
-        assert guest.get(path).json()["first"] is True
-        assert guest.post(path, json={"password": NEW}).status_code == 200
+        assert self.look(guest, path).json()["first"] is True
+        assert self.use(guest, path, NEW).status_code == 200
         assert sign_in(admin, "ali", NEW) == 200
         assert guest.get("/api/v1/me/password-links").json()[0]["seen_at"]
 

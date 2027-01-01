@@ -72,6 +72,15 @@ class DocumentText(BaseModel):
     places: list[int] = []
 
 
+class TextSearch(BaseModel):
+    """A part of a document, and the words to find in it. A search is a POST:
+    its words can be personal data, and an address stays in logs."""
+
+    find: str = Field(default="", max_length=200)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=4000, ge=1, le=20_000)
+
+
 class PieceQuestion(BaseModel):
     """A question to the document search, with the settings of an agent."""
 

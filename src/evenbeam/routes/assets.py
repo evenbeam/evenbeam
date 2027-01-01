@@ -23,6 +23,7 @@ from evenbeam.live.models import (
     DocumentText,
     FileCheck,
     PieceQuestion,
+    TextSearch,
 )
 from evenbeam.uploads import UploadReader
 
@@ -54,7 +55,13 @@ class AssetRoutes:
                 201,
             ),
             ("/{asset_id}/versions/{number}/rows", self.rows, "GET", AssetRows, 200),
-            ("/{asset_id}/versions/{number}/text", self.text, "GET", DocumentText, 200),
+            (
+                "/{asset_id}/versions/{number}/text",
+                self.text,
+                "POST",
+                DocumentText,
+                200,
+            ),
             (
                 "/{asset_id}/versions/{number}/pieces",
                 self.pieces,
@@ -143,17 +150,12 @@ class AssetRoutes:
         )
 
     async def text(
-        self,
-        asset_id: int,
-        number: int,
-        request: Request,
-        offset: int = Query(default=0, ge=0),
-        limit: int = Query(default=4000, ge=1, le=20_000),
-        find: str = Query(default="", max_length=200),
+        self, asset_id: int, number: int, body: TextSearch, request: Request
     ) -> DocumentText:
         """A part of the text of a document, and where ``find`` is in it."""
+        principal = await self._auth.principal(request)
         return await self._corpora.text(
-            await self._auth.principal(request), asset_id, number, offset, limit, find
+            principal, asset_id, number, body.offset, body.limit, body.find
         )
 
     async def pieces(

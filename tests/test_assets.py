@@ -223,7 +223,7 @@ class TestAssetApi:
         ).json()
         url = f"{ASSETS}/{asset['id']}/versions/1/text"
 
-        text = gates.users["viewer"].get(url, params={"find": "refund", "limit": 6})
+        text = gates.users["viewer"].post(url, json={"find": "refund", "limit": 6})
 
         assert text.status_code == 200, text.text
         assert text.json() == {
@@ -233,7 +233,7 @@ class TestAssetApi:
             "places": [0, 22],
         }
         rows = self.upload(gates.admin, name="rows").json()
-        wrong = gates.admin.get(f"{ASSETS}/{rows['id']}/versions/1/text")
+        wrong = gates.admin.post(f"{ASSETS}/{rows['id']}/versions/1/text", json={})
         assert wrong.status_code == 422
 
     def test_pieces_that_an_agent_gets(self, gates):
