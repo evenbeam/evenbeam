@@ -179,8 +179,10 @@ class AgentRoutes:
         request: Request,
         project: str | None = None,
     ) -> VersionRecord:
+        # Without a gate, a person answers for it: not a key.
+        known = self._auth.confirmed if body.override else self._auth.principal
         return await self._service.change_stage(
-            await self._auth.principal(request),
+            await known(request),
             await self._address.slug(request, project),
             agent,
             number,

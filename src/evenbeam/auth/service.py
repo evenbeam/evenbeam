@@ -1,5 +1,6 @@
 """Users, sign-in, sessions and API keys."""
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, func, select
@@ -19,6 +20,7 @@ from evenbeam.db.tables import (
     UserRow,
 )
 from evenbeam.errors import (
+    CodeNeededError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
@@ -38,6 +40,7 @@ from .models import (
     UserRecord,
 )
 from .throttle import LoginThrottle
+from .two_step import TwoStep
 
 
 class AuthService:
@@ -54,6 +57,8 @@ class AuthService:
         self._audit = audit
         self._passwords = passwords or Passwords()
         self._throttle = throttle or LoginThrottle()
+        # Every admin needs the two-step sign-in; the operation settings set it.
+        self.admin_two_step: Callable[[], Awaitable[bool]] | None = None
 
     # ------------------------------------------------------------- users
 
@@ -102,16 +107,22 @@ class AuthService:
 
     # ---------------------------------------------------------- sessions
 
-    async def login(self, username: str, password: str, address: str) -> SessionGrant:
+    async def login(
+        self, username: str, password: str, address: str, code: str | None = None
+    ) -> SessionGrant:
         attempt = await self._throttle.enter(address, username)
         async with self._database.session() as session, session.begin():
             user = await session.scalar(
-                select(UserRow).where(UserRow.username == username)
+                select(UserRow).where(UserRow.username == username).with_for_update()
             )
             valid = self._passwords.verify(
                 user.password_hash if user else None, password
             )
-            if user is None or not valid or not user.is_active:
+            right = user is not None and valid and user.is_active
+            needs_code = right and TwoStep.is_on(user)
+            if needs_code and code is None:
+                grant = None
+            elif not right or (needs_code and not TwoStep.accept(user, code)):
                 # Recorded in this transaction, which commits: the error is
                 # raised after the block.
                 AuditLog.add(
@@ -124,8 +135,13 @@ class AuthService:
                 grant = None
             else:
                 grant = await self._start_session(session, user, password, address)
+        if grant is None and needs_code and code is None:
+            await self._throttle.release(address, username, attempt)
+            raise CodeNeededError()
         if grant is None:
-            raise UnauthenticatedError("wrong username or password")
+            raise UnauthenticatedError(
+                "the code is wrong" if needs_code else "wrong username or password"
+            )
         await self._throttle.succeeded(address, username, attempt)
         return grant
 
@@ -143,6 +159,7 @@ class AuthService:
                 csrf_token=csrf_token,
                 created_at=now,
                 expires_at=now + self.SESSION_TTL,
+                confirmed_at=now,
             )
         )
         # Expired sessions of this user go when a new one starts.
@@ -181,7 +198,8 @@ class AuthService:
             user = await session.get(UserRow, row.user_id)
             if user is None or not user.is_active:
                 raise UnauthenticatedError()
-            return await self._principal(session, user, "session", row.csrf_token)
+            principal = await self._principal(session, user, "session", row.csrf_token)
+            return principal.model_copy(update={"confirmed_at": row.confirmed_at})
 
     # ----------------------------------------------------------- API keys
 
@@ -318,10 +336,17 @@ class AuthService:
 
     # ------------------------------------------------------------ helpers
 
-    @staticmethod
     async def _principal(
-        session: AsyncSession, user: UserRow, via: str, csrf_token: str | None
+        self, session: AsyncSession, user: UserRow, via: str, csrf_token: str | None
     ) -> Principal:
+        two_step = TwoStep.is_on(user)
+        waits = (
+            user.is_admin
+            and not two_step
+            and self.admin_two_step is not None
+            and await self.admin_two_step()
+        )
+        is_admin = user.is_admin and not waits
         memberships = await session.execute(
             select(TeamRow.slug, MembershipRow.role)
             .join(TeamRow, TeamRow.id == MembershipRow.team_id)
@@ -342,7 +367,7 @@ class AuthService:
                     [
                         slug
                         for slug, role in roles.items()
-                        if role == Role.LEAD or user.is_admin
+                        if role == Role.LEAD or is_admin
                     ]
                 )
             )
@@ -370,8 +395,10 @@ class AuthService:
             personal_project=own_projects[0] if own_projects else None,
             own_projects=own_projects,
             admins=list(admins),
-            is_admin=user.is_admin,
+            is_admin=is_admin,
             is_auditor=user.is_auditor,
+            two_step=two_step,
+            two_step_needed=waits,
             roles=roles,
             project_roles={slug: ProjectRole(role) for slug, role in project_roles}
             | dict.fromkeys(led, ProjectRole.LEAD),

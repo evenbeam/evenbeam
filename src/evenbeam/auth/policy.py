@@ -119,4 +119,6 @@ class AccessPolicy:
             own_projects=principal.own_projects,
             admins=principal.admins,
             tour_seen=principal.tour_seen,
+            two_step=principal.two_step,
+            two_step_needed=principal.two_step_needed,
         )

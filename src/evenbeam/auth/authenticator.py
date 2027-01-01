@@ -1,8 +1,15 @@
 """Finds the principal of a request: bearer API key or session cookie."""
 
+from datetime import UTC, datetime, timedelta
+
 from fastapi import Request, Response
 
-from evenbeam.errors import CsrfError, UnauthenticatedError
+from evenbeam.errors import (
+    ConfirmError,
+    CsrfError,
+    ForbiddenError,
+    UnauthenticatedError,
+)
 
 from .credentials import Tokens
 from .models import Principal, SessionGrant
@@ -20,6 +27,7 @@ class Authenticator:
     SESSION_COOKIE = "studio_session"
     CSRF_COOKIE = "studio_csrf"
     CSRF_HEADER = "X-CSRF-Token"
+    CONFIRMED_FOR = timedelta(minutes=15)
     SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
     def __init__(self, service: AuthService, secure_cookies: bool) -> None:
@@ -40,6 +48,19 @@ class Authenticator:
             sent = request.headers.get(self.CSRF_HEADER, "")
             if not sent or not Tokens.same(sent, principal.csrf_token or ""):
                 raise CsrfError()
+        return principal
+
+    async def confirmed(self, request: Request) -> Principal:
+        """For an action that is hard to undo or gives access: a person in
+        the browser who typed the password a short time ago. Not a key."""
+        principal = await self.principal(request)
+        if principal.via != "session":
+            raise ForbiddenError("an API key cannot do this. Sign in")
+        typed = principal.confirmed_at
+        if typed is not None and typed.tzinfo is None:
+            typed = typed.replace(tzinfo=UTC)
+        if typed is None or datetime.now(UTC) - typed > self.CONFIRMED_FOR:
+            raise ConfirmError()
         return principal
 
     def set_cookies(self, response: Response, grant: SessionGrant) -> None:

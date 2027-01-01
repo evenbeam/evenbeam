@@ -24,6 +24,8 @@ class OperationSettings(BaseModel):
     public_url: str = Field(default="", max_length=300, pattern=r"^(https?://\S+)?$")
     # The language of the messages to a channel.
     message_language: Literal["en", "tr"] = "en"
+    # An admin without the two-step sign-in has no admin rights.
+    admin_two_step: bool = False
 
 
 class OperationChange(OperationSettings):

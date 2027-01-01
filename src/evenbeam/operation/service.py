@@ -11,6 +11,7 @@ from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.config.settings import StudioConfig
 from evenbeam.db import Database
 from evenbeam.db.tables import AppSettingRow
+from evenbeam.errors import ConflictError
 
 from .models import OperationChange, OperationSettings
 
@@ -67,6 +68,9 @@ class OperationService:
     async def public_url(self) -> str:
         return (await self.current()).public_url
 
+    async def admin_two_step(self) -> bool:
+        return (await self.current()).admin_two_step
+
     async def message_language(self) -> str:
         return (await self.current()).message_language
 
@@ -85,6 +89,8 @@ class OperationService:
         """Audit: operation.settings."""
         self._policy.require(principal, self.PERMISSION)
         before = await self.current()
+        if change.admin_two_step and not (before.admin_two_step or principal.two_step):
+            raise ConflictError("turn on your own two-step sign-in first")
         after = OperationSettings(**change.model_dump(exclude={"reason"}))
         async with self._database.session() as session, session.begin():
             row = await session.get(AppSettingRow, self.NAME)

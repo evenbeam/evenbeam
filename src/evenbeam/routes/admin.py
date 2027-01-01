@@ -11,6 +11,7 @@ from evenbeam.auth import (
     AuthService,
     PasswordLinkCreated,
     PasswordLinkService,
+    TwoStepService,
     UserCreate,
     UserRecord,
     UserUpdate,
@@ -24,6 +25,7 @@ class AdminRoutes:
         service: AuthService,
         accounts: AccountService,
         links: PasswordLinkService,
+        two_step: TwoStepService,
         audit: AuditLog,
         authenticator: Authenticator,
         policy: AccessPolicy,
@@ -31,6 +33,7 @@ class AdminRoutes:
         self._service = service
         self._accounts = accounts
         self._links = links
+        self._two_step = two_step
         self._audit = audit
         self._auth = authenticator
         self._policy = policy
@@ -65,6 +68,12 @@ class AdminRoutes:
             status_code=204,
         )
         self.router.add_api_route(
+            "/users/{username}/two-step-off",
+            self.two_step_off,
+            methods=["POST"],
+            status_code=204,
+        )
+        self.router.add_api_route(
             "/audit", self.list_audit, methods=["GET"], response_model=list[AuditEntry]
         )
 
@@ -73,7 +82,7 @@ class AdminRoutes:
         return await self._service.list_users()
 
     async def create_user(self, body: UserCreate, request: Request) -> UserRecord:
-        principal = await self._auth.principal(request)
+        principal = await self._auth.confirmed(request)
         self._policy.require(principal, "user.manage")
         return await self._service.create_user(body, principal.user_id)
 
@@ -82,7 +91,7 @@ class AdminRoutes:
     ) -> UserRecord:
         """Deactivate or activate a user, or give and take admin or auditor rights.
         Deactivation ends the sessions and revokes the API keys."""
-        principal = await self._auth.principal(request)
+        principal = await self._auth.confirmed(request)
         self._policy.require(principal, "user.manage")
         user = None
         if body.is_admin is not None:
@@ -102,7 +111,7 @@ class AdminRoutes:
     ) -> PasswordLinkCreated:
         """A link with which the user sets the own password. It works one
         time, for 24 hours. The old password works until then."""
-        principal = await self._auth.principal(request)
+        principal = await self._auth.confirmed(request)
         self._policy.require(principal, "user.manage")
         return await self._links.create(principal, username)
 
@@ -111,6 +120,12 @@ class AdminRoutes:
         principal = await self._auth.principal(request)
         self._policy.require(principal, "user.manage")
         await self._accounts.sign_out(principal, username)
+
+    async def two_step_off(self, username: str, request: Request) -> None:
+        """For a user without the phone and the recovery codes."""
+        principal = await self._auth.confirmed(request)
+        self._policy.require(principal, "user.manage")
+        await self._two_step.remove(principal, username)
 
     async def list_audit(
         self,

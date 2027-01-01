@@ -13,6 +13,12 @@ Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
   every request: a request that does not fit in the tokens that are left is not sent.
   A run that meets a limit stops and keeps its answers. The live address uses the
   tokens of the project only.
+- Two-step sign-in with an authenticator app (`/me/two-step`), with ten recovery codes.
+  An admin can ask it of every admin: without it the admin rights wait.
+- Actions that give access or cannot be undone ask for the password again after 15
+  minutes: accounts, keys, providers, outside addresses, deletion, and a version that
+  goes live without a passed gate. An API key cannot do
+  them any more.
 - Old data is deleted for good, each night: archived things after 30 days, runs with
   their questions and answers after 90 days (not the proof of a live version), the
   audit log after one year. An admin changes the days (`/admin/keeping`); 0 keeps for

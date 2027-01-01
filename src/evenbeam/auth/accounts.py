@@ -102,10 +102,13 @@ class AccountService:
 
     async def reset_password(self, username: str, password: str) -> None:
         """A new password from the command line of the server, for an admin
-        who cannot sign in. Every session of the user ends."""
+        who cannot sign in. The two-step sign-in goes off too. Every session
+        of the user ends."""
         async with self._database.session() as session, session.begin():
             user = await self._find(session, username)
             user.password_hash = self._passwords.hash(password)
+            # Who has the server has a new phone or none.
+            user.two_step = None
             await self._end_sessions(session, user)
             AuditLog.add(
                 session,

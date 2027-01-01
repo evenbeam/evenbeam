@@ -137,6 +137,8 @@ class UserRow(Base):
     created_at: Mapped[datetime]
     # When the tour of the menus opened; None: the user is new.
     tour_seen_at: Mapped[datetime | None]
+    # The second step of the sign-in (``auth.TwoStep``); None: off.
+    two_step: Mapped[dict[str, Any] | None] = mapped_column(SealedJson)
 
 
 class SessionRow(Base):
@@ -151,6 +153,8 @@ class SessionRow(Base):
     csrf_token: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime]
     expires_at: Mapped[datetime] = mapped_column(index=True)
+    # When the user last typed the password in this session.
+    confirmed_at: Mapped[datetime | None]
 
 
 class ApiKeyRow(Base):

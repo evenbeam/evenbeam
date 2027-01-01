@@ -19,6 +19,7 @@ from evenbeam.auth import (
     LoginThrottle,
     PasswordLinkService,
     Passwords,
+    TwoStepService,
 )
 from evenbeam.auth.attempts import AttemptLog, MemoryAttemptLog, ValkeyAttemptLog
 from evenbeam.catalog import DatasetCatalog, PromptCatalog
@@ -98,6 +99,7 @@ class StudioServices:
         throttle = self.throttle = LoginThrottle(self._attempts())
         self.auth = AuthService(self.database, self.audit, passwords, throttle)
         self.accounts = AccountService(self.database, passwords, throttle)
+        self.two_step = TwoStepService(self.database, passwords, throttle)
         self.password_links = PasswordLinkService(self.database, passwords, throttle)
         self.policy = AccessPolicy.load()
         self.outbound = OutboundService(self.database, self.policy, self.chat_client)
@@ -132,6 +134,7 @@ class StudioServices:
         )
         self.operation = OperationService(self.database, self.policy, self.config)
         self.queue.limits = self.operation.limits
+        self.auth.admin_two_step = self.operation.admin_two_step
         self.runs = RunService(
             self.catalog, self.store, launcher, self.labs, self.policy, self.queue
         )

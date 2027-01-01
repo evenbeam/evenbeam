@@ -83,6 +83,26 @@ class ForbiddenError(StudioError):
     code = "forbidden"
 
 
+class CodeNeededError(StudioError):
+    """The password is right; the account also asks for a code."""
+
+    status = 401
+    code = "code_needed"
+
+    def __init__(self) -> None:
+        super().__init__("type the code of your authenticator app")
+
+
+class ConfirmError(StudioError):
+    """The session is old: the user types the password again."""
+
+    status = 403
+    code = "confirm_password"
+
+    def __init__(self) -> None:
+        super().__init__("type your password again to go on")
+
+
 class CsrfError(StudioError):
     status = 403
     code = "csrf_failed"

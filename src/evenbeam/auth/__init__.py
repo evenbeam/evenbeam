@@ -12,6 +12,7 @@ from .models import (
     LoginRequest,
     MeResponse,
     PasswordChange,
+    PasswordConfirm,
     PasswordLinkCreated,
     PasswordLinkPreview,
     PasswordLinkRecord,
@@ -20,8 +21,11 @@ from .models import (
     Principal,
     ProfileUpdate,
     ProjectRole,
+    RecoveryCodes,
     Role,
     SessionGrant,
+    TwoStepCode,
+    TwoStepStart,
     UserCreate,
     UserRecord,
     UserUpdate,
@@ -29,6 +33,7 @@ from .models import (
 from .policy import AccessPolicy
 from .service import AuthService
 from .throttle import LoginThrottle
+from .two_step_service import TwoStepService
 
 __all__ = [
     "AccessPolicy",
@@ -43,19 +48,24 @@ __all__ = [
     "LoginThrottle",
     "MeResponse",
     "PasswordChange",
+    "PasswordConfirm",
     "PasswordLinkCreated",
     "PasswordLinkPreview",
     "PasswordLinkRecord",
-    "PasswordLinkUse",
     "PasswordLinkService",
+    "PasswordLinkUse",
     "PasswordReset",
     "Passwords",
     "Principal",
     "ProfileUpdate",
     "ProjectRole",
+    "RecoveryCodes",
     "Role",
     "SessionGrant",
     "Tokens",
+    "TwoStepCode",
+    "TwoStepService",
+    "TwoStepStart",
     "UserCreate",
     "UserRecord",
     "UserUpdate",

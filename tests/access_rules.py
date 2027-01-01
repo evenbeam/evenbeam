@@ -80,7 +80,8 @@ class AccessRules:
     ADMIN = """
         GET /users  POST /users  PATCH /users/{username}
         POST /users/{username}/password-link  POST /users/{username}/sign-out
-        POST /users/{username}/erase  GET /admin/keeping  PUT /admin/keeping
+        POST /users/{username}/erase  POST /users/{username}/two-step-off
+         GET /admin/keeping  PUT /admin/keeping
         POST /archive/delete
         POST /teams  POST /revalidation/nights  PUT /admin/projects/{slug}/quota
         GET /admin/person-tokens  PUT /admin/person-tokens
@@ -108,7 +109,8 @@ class AccessRules:
     BROWSER_ONLY = """
         PATCH /me  PUT /me/password  GET /me/api-keys  POST /me/api-keys
         DELETE /me/api-keys/{prefix}  POST /me/password-links/cancel
-        POST /me/password-links/seen  POST /auth/logout
+        POST /me/password-links/seen  POST /auth/logout  POST /me/confirm
+        POST /me/two-step/start  POST /me/two-step/on  POST /me/two-step/off
     """
     PUBLIC = """
         POST /auth/login  POST /password-links/preview  POST /password-links/use

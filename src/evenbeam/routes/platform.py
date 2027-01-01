@@ -37,7 +37,7 @@ class PlatformRoutes:
     ) -> list[OutboundHost]:
         """Allow or refuse one. Audit: outbound.allowed, outbound.refused."""
         return await self._outbound.decide(
-            await self._auth.principal(request), host, body
+            await self._auth.confirmed(request), host, body
         )
 
     async def labs(self, request: Request) -> LabPowerReport:

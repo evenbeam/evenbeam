@@ -79,6 +79,9 @@ class AccessCalls:
             "POST /password-links/use": Call(
                 json={"token": "no", "password": password}
             ),
+            "POST /me/confirm": Call(json={"password": "wrong"}),
+            "POST /me/two-step/on": Call(json={"code": "000000"}),
+            "POST /me/two-step/off": Call(json={"code": "000000"}),
             "POST /me/api-keys": Call(json={"name": "k"}),
             "DELETE /me/api-keys/{prefix}": Call(path={"prefix": "none"}),
             "POST /users": Call(json={"username": "fresh", "password": password}),

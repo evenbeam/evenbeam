@@ -76,7 +76,7 @@ class ProviderRoutes:
     async def set_egress(self, body: EgressChange, request: Request) -> ProviderReport:
         """Change the egress mode or the allowlist of the gateway (audit:
         gateway.egress). It applies to the next request."""
-        return await self._service.set_egress(await self._auth.principal(request), body)
+        return await self._service.set_egress(await self._auth.confirmed(request), body)
 
     async def set_key(
         self, name: str, body: ProviderKeyChange, request: Request
@@ -84,13 +84,13 @@ class ProviderRoutes:
         """Enter the key of a provider. The gateway stores it encrypted; no
         answer shows it again (audit: provider.key.set)."""
         return await self._service.set_key(
-            await self._auth.principal(request), name, body.key.get_secret_value()
+            await self._auth.confirmed(request), name, body.key.get_secret_value()
         )
 
     async def remove_key(self, name: str, request: Request) -> ProviderReport:
         """Forget the key of the app. A key of the .env file is used again."""
         return await self._service.set_key(
-            await self._auth.principal(request), name, None
+            await self._auth.confirmed(request), name, None
         )
 
     async def add_provider(
@@ -98,13 +98,13 @@ class ProviderRoutes:
     ) -> ProviderReport:
         """Add an OpenAI-compatible server, for example vLLM or LM Studio."""
         return await self._service.add_provider(
-            await self._auth.principal(request), name, body.base_url
+            await self._auth.confirmed(request), name, body.base_url
         )
 
     async def remove_provider(self, name: str, request: Request) -> ProviderReport:
         """Remove an added server, with its key and its models."""
         return await self._service.remove_provider(
-            await self._auth.principal(request), name
+            await self._auth.confirmed(request), name
         )
 
     async def upstream_models(self, name: str, request: Request) -> UpstreamModels:
@@ -130,7 +130,7 @@ class ProviderRoutes:
         """Use the Ollama at an address, without a restart (audit:
         gateway.ollama)."""
         return await self._service.set_ollama(
-            await self._auth.principal(request), body.url
+            await self._auth.confirmed(request), body.url
         )
 
     async def prices(self, request: Request) -> PriceList:

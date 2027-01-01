@@ -14,11 +14,17 @@ from evenbeam.auth import (
     LoginRequest,
     MeResponse,
     PasswordChange,
+    PasswordConfirm,
     PasswordLinkPreview,
     PasswordLinkRecord,
     PasswordLinkService,
     PasswordLinkUse,
+    Principal,
     ProfileUpdate,
+    RecoveryCodes,
+    TwoStepCode,
+    TwoStepService,
+    TwoStepStart,
 )
 from evenbeam.errors import ForbiddenError
 
@@ -29,12 +35,14 @@ class AuthRoutes:
         service: AuthService,
         accounts: AccountService,
         links: PasswordLinkService,
+        two_step: TwoStepService,
         authenticator: Authenticator,
         policy: AccessPolicy,
     ) -> None:
         self._service = service
         self._accounts = accounts
         self._links = links
+        self._two_step = two_step
         self._auth = authenticator
         self._policy = policy
         self.router = APIRouter(prefix="/api/v1", tags=["auth"])
@@ -45,6 +53,10 @@ class AuthRoutes:
             ("/me", self.change_profile, "PATCH", MeResponse, 200),
             ("/me/tour-seen", self.tour_seen, "POST", None, 204),
             ("/me/password", self.change_password, "PUT", None, 204),
+            ("/me/confirm", self.confirm, "POST", None, 204),
+            ("/me/two-step/start", self.two_step_start, "POST", TwoStepStart, 200),
+            ("/me/two-step/on", self.two_step_on, "POST", RecoveryCodes, 200),
+            ("/me/two-step/off", self.two_step_off, "POST", None, 204),
             ("/me/password-links", self.my_links, "GET", list[PasswordLinkRecord], 200),
             ("/me/password-links/cancel", self.cancel_link, "POST", None, 204),
             ("/me/password-links/seen", self.links_seen, "POST", None, 204),
@@ -67,7 +79,7 @@ class AuthRoutes:
         self, body: LoginRequest, request: Request, response: Response
     ) -> MeResponse:
         grant = await self._service.login(
-            body.username, body.password, self._auth.address(request)
+            body.username, body.password, self._auth.address(request), body.code
         )
         self._auth.set_cookies(response, grant)
         return self._policy.describe(grant.principal)
@@ -101,6 +113,37 @@ class AuthRoutes:
             self._auth.address(request),
         )
 
+    async def confirm(self, body: PasswordConfirm, request: Request) -> None:
+        """Type the password again; sensitive actions then work for 15 minutes."""
+        principal, token = await self._session(request)
+        await self._two_step.confirm(
+            principal, body.password, token, self._auth.address(request)
+        )
+
+    async def two_step_start(self, request: Request) -> TwoStepStart:
+        """The secret for an authenticator app; it works after the first code."""
+        return await self._two_step.start(await self._auth.confirmed(request))
+
+    async def two_step_on(self, body: TwoStepCode, request: Request) -> RecoveryCodes:
+        """Turn the two-step sign-in on with the first code of the app."""
+        principal = await self._auth.confirmed(request)
+        return await self._two_step.turn_on(
+            principal, body.code, request.cookies[Authenticator.SESSION_COOKIE]
+        )
+
+    async def two_step_off(self, body: TwoStepCode, request: Request) -> None:
+        await self._two_step.turn_off(
+            await self._auth.confirmed(request),
+            body.code,
+            self._auth.address(request),
+        )
+
+    async def _session(self, request: Request) -> tuple[Principal, str]:
+        principal = await self._auth.principal(request)
+        if principal.via != "session":
+            raise ForbiddenError("sign in with the browser first")
+        return principal, request.cookies[Authenticator.SESSION_COOKIE]
+
     async def my_links(self, request: Request) -> list[PasswordLinkRecord]:
         """The password links that an admin made for you, newest first."""
         return await self._links.mine(await self._auth.principal(request))
@@ -131,7 +174,7 @@ class AuthRoutes:
 
     async def create_key(self, body: ApiKeyCreate, request: Request) -> ApiKeyCreated:
         return await self._service.create_api_key(
-            await self._auth.principal(request), body
+            await self._auth.confirmed(request), body
         )
 
     async def revoke_key(self, prefix: str, request: Request) -> None:

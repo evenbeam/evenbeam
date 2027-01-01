@@ -35,12 +35,12 @@ class KeepingRoutes:
 
     async def set(self, body: KeepingChange, request: Request) -> KeepingSettings:
         """Change them; the next night uses them (audit: keeping.settings)."""
-        return await self._service.set(await self._auth.principal(request), body)
+        return await self._service.set(await self._auth.confirmed(request), body)
 
     async def remove(self, body: RemoveThing, request: Request) -> None:
         """Delete one archived thing for good. It cannot come back."""
-        await self._service.remove(await self._auth.principal(request), body)
+        await self._service.remove(await self._auth.confirmed(request), body)
 
     async def erase(self, username: str, request: Request) -> None:
         """Delete the data of a deactivated user for good."""
-        await self._service.erase_person(await self._auth.principal(request), username)
+        await self._service.erase_person(await self._auth.confirmed(request), username)

@@ -61,6 +61,13 @@ class Principal(BaseModel):
     admins: list[str] = []
     # The tour of the menus opened already.
     tour_seen: bool = True
+    # The two-step sign-in of the user is on.
+    two_step: bool = False
+    # An admin without the two-step sign-in that this installation asks for:
+    # the admin rights wait until it is on.
+    two_step_needed: bool = False
+    # When the user typed the password in this session.
+    confirmed_at: datetime | None = None
 
     @classmethod
     def system(cls) -> "Principal":
@@ -78,6 +85,29 @@ class Principal(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=1024)
+    # With the two-step sign-in: the code of the app, or a recovery code.
+    code: str | None = Field(default=None, max_length=20)
+
+
+class PasswordConfirm(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class TwoStepCode(BaseModel):
+    code: str = Field(min_length=6, max_length=20)
+
+
+class TwoStepStart(BaseModel):
+    """For the authenticator app: the QR code shows ``address``."""
+
+    secret: str
+    address: str
+
+
+class RecoveryCodes(BaseModel):
+    """Each code replaces the phone one time. They are shown one time."""
+
+    codes: list[str]
 
 
 class SessionGrant(BaseModel):
@@ -109,6 +139,9 @@ class MeResponse(BaseModel):
     admins: list[str] = []
     # False: the UI shows the tour of the menus, one time.
     tour_seen: bool = True
+    two_step: bool = False
+    # True: the admin rights wait until the two-step sign-in is on.
+    two_step_needed: bool = False
 
 
 class UserCreate(BaseModel):
