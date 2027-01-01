@@ -1,5 +1,6 @@
 """Forwards a lab call of the UI after the checks of its project."""
 
+import asyncio
 import json
 import logging
 from typing import Any, ClassVar
@@ -13,15 +14,22 @@ from evenbeam.client.lab_space import LabSpace
 from evenbeam.client.labs import LabClient
 from evenbeam.client.spending import Spender
 from evenbeam.db import Database
-from evenbeam.errors import ForbiddenError, NotFoundError, QuotaExceededError
+from evenbeam.errors import (
+    ForbiddenError,
+    NotFoundError,
+    QuotaExceededError,
+    UnsafeFileError,
+)
 from evenbeam.projects import ProjectScope
 from evenbeam.quotas import QuotaService
 from evenbeam.runs import RunService
 from evenbeam.runs.model_names import ModelNames
 from evenbeam.runs.store import RunStore
 from evenbeam.runs.usage import ProviderGuard
+from evenbeam.uploads import RejectedUploads, UploadGuard
 
-from .models import LabReply
+from .models import LabBody, LabFile, LabReply
+from .paths import LabPaths
 
 logger = logging.getLogger(__name__)
 
@@ -32,13 +40,8 @@ class LabProxyService:
     # A lab call that runs a model or stores a file: engineer or more.
     USE: ClassVar[str] = "lab.use"
     SAFE_METHODS: ClassVar[frozenset[str]] = frozenset({"GET", "HEAD", "OPTIONS"})
-    INSIDE: ClassVar[frozenset[str]] = frozenset(
-        {"docs", "redoc", "openapi.json", "metrics"}
-    )
     # Long lab calls: Prompt lab runs a prompt 5 times on a local model.
     TIMEOUT_S: ClassVar[float] = 900.0
-    # Request headers that go to the lab.
-    FORWARD_HEADERS: ClassVar[tuple[str, ...]] = ("content-type", "accept")
 
     def __init__(
         self,
@@ -55,6 +58,7 @@ class LabProxyService:
         self._store = store
         self.guard = guard
         self.quota = quota
+        self._uploads = UploadGuard()
         self._client = httpx.AsyncClient(timeout=self.TIMEOUT_S)
 
     async def forward(
@@ -64,16 +68,13 @@ class LabProxyService:
         lab: str,
         method: str,
         path: str,
-        query: str,
-        headers: dict[str, str],
-        body: bytes,
+        query: list[tuple[str, str]],
+        body: LabBody,
     ) -> LabReply:
+        path = LabPaths.check(lab, method, path)
         base = self._urls.get(lab)
         if base is None:
             raise NotFoundError(f"lab '{lab}' does not exist")
-        # The pages for developers of a lab show its inside.
-        if path.strip("/").split("/")[0] in self.INSIDE:
-            raise NotFoundError(f"lab '{lab}' has no '{path}'")
         safe = method.upper() in self.SAFE_METHODS
         async with self._database.session() as session:
             row = await self._scope.require(
@@ -84,24 +85,24 @@ class LabProxyService:
                 write=False,
             )
             project_id = row.id
-        payload = self._json(headers, body)
-        if payload is not None:
-            await self._check(principal, project_id, payload)
-        cost = LabCost.NONE if safe else LabCost.of(lab, path, self._object(payload))
+        asked: dict[str, list[str]] = {}
+        for name, value in query:
+            asked.setdefault(name, []).append(value)
+        await self._check(principal, project_id, [body.payload, asked])
+        if body.file is not None:
+            await self._check_file(principal, project_id, lab, body.file)
+        cost = LabCost.NONE if safe else LabCost.of(lab, path, body.payload)
         spender = Spender(project_id=project_id, user_id=principal.user_id)
-        url = f"{base}/{path.lstrip('/')}" + (f"?{query}" if query else "")
-        sent = {
-            name: value
-            for name, value in headers.items()
-            if name.lower() in self.FORWARD_HEADERS
-        }
-        # The lab keeps what it learns apart for each project.
-        sent |= LabSpace.of(project_id)
         held = await self._room(principal, spender, cost)
         calls = tokens = 0
         try:
             response = await self._client.request(
-                method, url, headers=sent, content=body
+                method,
+                f"{base}/{path}",
+                params=query,
+                # The lab keeps what it learns apart for each project.
+                headers=LabSpace.of(project_id),
+                **self._content(body),
             )
             if not safe:
                 calls = LabClient.number(
@@ -138,8 +139,29 @@ class LabProxyService:
             raise QuotaExceededError(str(error)) from error
 
     @staticmethod
-    def _object(payload: Any) -> dict[str, Any] | None:
-        return payload if isinstance(payload, dict) else None
+    def _content(body: LabBody) -> dict[str, Any]:
+        if body.file is not None:
+            return {"files": {"file": (body.file.name, body.file.content)}}
+        return {} if body.payload is None else {"json": body.payload}
+
+    async def _check_file(
+        self, principal: Principal, project_id: int, lab: str, file: LabFile
+    ) -> None:
+        """The same checks as for a document that the studio stores."""
+        try:
+            await asyncio.to_thread(self._uploads.check, file.content, file.media_type)
+        except UnsafeFileError as error:
+            async with self._database.session() as session, session.begin():
+                RejectedUploads.record(
+                    session,
+                    principal,
+                    project_id,
+                    f"lab:{lab}",
+                    file.name,
+                    file.content,
+                    error,
+                )
+            raise
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -170,20 +192,3 @@ class LabProxyService:
         elif isinstance(value, list):
             for item in value:
                 cls._collect(item, files)
-
-    @staticmethod
-    def _json(headers: dict[str, str], body: bytes) -> Any:
-        content_type = next(
-            (
-                value
-                for name, value in headers.items()
-                if name.lower() == "content-type"
-            ),
-            "",
-        )
-        if not body or "json" not in content_type:
-            return None
-        try:
-            return json.loads(body)
-        except ValueError:
-            return None

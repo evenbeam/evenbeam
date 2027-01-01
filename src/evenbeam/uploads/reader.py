@@ -2,7 +2,7 @@
 
 from typing import ClassVar
 
-from fastapi import UploadFile
+from starlette.datastructures import UploadFile
 
 from evenbeam.errors import InvalidInputError
 
