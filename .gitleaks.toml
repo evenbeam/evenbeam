@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "A made-up key in the questions of the demo code review"
+paths = ['''scripts/make_code_suite\.py''', '''suites/.*\.ya?ml''', '''datasets/.*\.jsonl''']
+regexes = ['''sk_live_51HxQ2eKZv8aPq3''']
+condition = "AND"
