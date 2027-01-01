@@ -99,11 +99,11 @@ class TestWhoWaits:
 
     def test_a_refused_attempt_does_not_make_the_wait_longer(self, log):
         async def story():
-            throttle = LoginThrottle(log, max_failures=1, window_s=0.4)
+            throttle = LoginThrottle(log, max_failures=1, window_s=2)
             await throttle.enter(HOME, "ece")
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.5)
             assert await self.refused(throttle, HOME, "ece")
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(1.6)
             assert not await self.refused(throttle, HOME, "ece")
 
         asyncio.run(story())

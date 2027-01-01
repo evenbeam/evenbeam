@@ -10,9 +10,11 @@ from evenbeam.auth import (
     ApiKeyRecord,
     Authenticator,
     AuthService,
+    Device,
     LinkToken,
     LoginRequest,
     MeResponse,
+    OpenSession,
     PasswordChange,
     PasswordConfirm,
     PasswordLinkPreview,
@@ -22,6 +24,7 @@ from evenbeam.auth import (
     Principal,
     ProfileUpdate,
     RecoveryCodes,
+    SessionService,
     TwoStepCode,
     TwoStepService,
     TwoStepStart,
@@ -36,6 +39,7 @@ class AuthRoutes:
         accounts: AccountService,
         links: PasswordLinkService,
         two_step: TwoStepService,
+        sessions: SessionService,
         authenticator: Authenticator,
         policy: AccessPolicy,
     ) -> None:
@@ -43,6 +47,7 @@ class AuthRoutes:
         self._accounts = accounts
         self._links = links
         self._two_step = two_step
+        self._sessions = sessions
         self._auth = authenticator
         self._policy = policy
         self.router = APIRouter(prefix="/api/v1", tags=["auth"])
@@ -54,6 +59,8 @@ class AuthRoutes:
             ("/me/tour-seen", self.tour_seen, "POST", None, 204),
             ("/me/password", self.change_password, "PUT", None, 204),
             ("/me/confirm", self.confirm, "POST", None, 204),
+            ("/me/sessions", self.sessions, "GET", list[OpenSession], 200),
+            ("/me/sessions/{session_id}", self.end_session, "DELETE", None, 204),
             ("/me/two-step/start", self.two_step_start, "POST", TwoStepStart, 200),
             ("/me/two-step/on", self.two_step_on, "POST", RecoveryCodes, 200),
             ("/me/two-step/off", self.two_step_off, "POST", None, 204),
@@ -79,7 +86,11 @@ class AuthRoutes:
         self, body: LoginRequest, request: Request, response: Response
     ) -> MeResponse:
         grant = await self._service.login(
-            body.username, body.password, self._auth.address(request), body.code
+            body.username,
+            body.password,
+            self._auth.address(request),
+            body.code,
+            self._device(request),
         )
         self._auth.set_cookies(response, grant)
         return self._policy.describe(grant.principal)
@@ -144,6 +155,20 @@ class AuthRoutes:
             raise ForbiddenError("sign in with the browser first")
         return principal, request.cookies[Authenticator.SESSION_COOKIE]
 
+    async def sessions(self, request: Request) -> list[OpenSession]:
+        """The browsers where you are signed in, this one first."""
+        principal, token = await self._session(request)
+        return await self._sessions.mine(principal, token)
+
+    async def end_session(self, session_id: str, request: Request) -> None:
+        """Sign one of your browsers out."""
+        principal, _ = await self._session(request)
+        await self._sessions.end(principal, session_id)
+
+    @staticmethod
+    def _device(request: Request) -> str:
+        return Device.of(request.headers.get("user-agent"))
+
     async def my_links(self, request: Request) -> list[PasswordLinkRecord]:
         """The password links that an admin made for you, newest first."""
         return await self._links.mine(await self._auth.principal(request))
@@ -165,7 +190,9 @@ class AuthRoutes:
         """Set the own password with a link, then sign in with it."""
         address = self._auth.address(request)
         username = await self._links.use(body.token, body.password, address)
-        grant = await self._service.login(username, body.password, address)
+        grant = await self._service.login(
+            username, body.password, address, device=self._device(request)
+        )
         self._auth.set_cookies(response, grant)
         return self._policy.describe(grant.principal)
 

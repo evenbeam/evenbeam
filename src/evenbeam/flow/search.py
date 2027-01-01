@@ -53,6 +53,13 @@ class DocumentSearch:
 
     async def find(self, step: SearchStep, query: str) -> list[str]:
         """``step.corpus_ref`` is a sha256 here (``AgentFlow.pinned``)."""
+        return (await self.find_scored(step, query))[0]
+
+    async def find_scored(
+        self, step: SearchStep, query: str
+    ) -> tuple[list[str], list[float]]:
+        """The pieces and how near each one is, from 0 to 1. A lab from
+        before v1.1 gives no scores."""
         answer = await self._client.post(
             CorpusReader.LAB,
             "/retrieve",
@@ -67,7 +74,9 @@ class DocumentSearch:
         results = answer.get("results") or []
         if len(results) != 1:
             raise ValueError(f"the RAG lab gave {len(results)} results for 1 query")
-        return [str(piece) for piece in results[0]["chunks"]]
+        pieces = [str(piece) for piece in results[0]["chunks"]]
+        scores = [float(score) for score in results[0].get("scores") or []]
+        return pieces, scores if len(scores) == len(pieces) else []
 
     async def text(self, sha: str) -> str:
         async with self._lock:

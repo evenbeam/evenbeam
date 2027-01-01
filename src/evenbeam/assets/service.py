@@ -1,8 +1,10 @@
 """Datasets and corpora of a project, with immutable versions."""
 
+import json
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeVar
 
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,12 +26,20 @@ from evenbeam.errors import (
     UnsafeFileError,
 )
 from evenbeam.gates import SuiteStore
+from evenbeam.json_depth import JsonDepth
 from evenbeam.projects import ProjectScope
 from evenbeam.save_order import SaveOrder
 from evenbeam.uploads.audit import RejectedUploads
 
 from .checks import UploadRules
-from .field_models import DatasetFields, FieldRule, FieldRules
+from .field_models import (
+    DatasetFields,
+    FieldRule,
+    FieldRules,
+    NumberedRow,
+    RowRepair,
+    RowRepairs,
+)
 from .fields import FieldCheck, FieldGuess
 from .models import (
     AppendRows,
@@ -46,6 +56,8 @@ from .models import (
 )
 from .refs import AssetRefs
 from .storage import UploadStorage
+
+Form = TypeVar("Form", bound=BaseModel)
 
 
 class AssetService:
@@ -179,7 +191,15 @@ class AssetService:
         suite: str | None = None,
         project_slug: str | None = None,
         fields: list[str] | None = None,
+        rules: str | None = None,
+        repairs: str | None = None,
     ) -> AssetDetail:
+        """``rules`` and ``repairs`` are JSON: what the user said about the
+        fields of a new dataset, and the rows that they changed."""
+        said = self._form(FieldRules, rules)
+        changed = self._form(RowRepairs, repairs)
+        if kind is not AssetKind.DATASET and (said or changed):
+            raise InvalidInputError("only a dataset has fields")
         checked = await self._checked(
             principal,
             kind,
@@ -190,6 +210,10 @@ class AssetService:
             project_slug,
             fields,
         )
+        if changed and changed.repairs:
+            checked = self._repaired(checked, changed.repairs)
+        if said:
+            FieldCheck(said.rules).require(self._rules.parse_jsonl(checked.content))
         async with self._database.session() as session, session.begin():
             project = await self._scope.require(
                 session, principal, project_slug, "asset.write"
@@ -199,6 +223,11 @@ class AssetService:
                 kind=kind.value,
                 name=name,
                 description=description,
+                field_rules=(
+                    [rule.model_dump(mode="json") for rule in said.rules]
+                    if said
+                    else None
+                ),
                 created_by=principal.user_id,
                 created_at=datetime.now(UTC),
             )
@@ -359,6 +388,45 @@ class AssetService:
             offset=offset,
             rows=rows[offset : offset + limit],
         )
+
+    def read_fields(
+        self, checked: CheckedFile, rules: str | None
+    ) -> tuple[DatasetFields, list[NumberedRow]]:
+        """What the fields of a new file hold, and the rows that do not fit."""
+        rows = self._rules.parse_jsonl(checked.content)
+        sent = self._form(FieldRules, rules)
+        found = sent.rules if sent else FieldGuess.of(rows, new_file=True)
+        report = FieldCheck(found).report(rows, saved=False)
+        wrong = sorted({misfit.row for misfit in report.misfits})
+        return report, [NumberedRow(row=at, fields=rows[at - 1]) for at in wrong]
+
+    @staticmethod
+    def _form(model: type[Form], text: str | None) -> Form | None:
+        """A JSON part of a file upload."""
+        if text is None:
+            return None
+        try:
+            return model.model_validate(JsonDepth.loads(text))
+        except json.JSONDecodeError as error:
+            raise InvalidInputError(f"not valid JSON: {error.msg}") from None
+        except ValidationError as error:
+            first = error.errors()[0]
+            place = ".".join(str(part) for part in first["loc"])
+            raise InvalidInputError(f"{place}: {first['msg']}") from None
+
+    def _repaired(self, checked: CheckedFile, repairs: list[RowRepair]) -> CheckedFile:
+        """The rows of a file with the values that the user wrote."""
+        rows: list[dict[str, Any] | None] = list(
+            self._rules.parse_jsonl(checked.content)
+        )
+        for repair in repairs:
+            if repair.row > len(rows):
+                raise InvalidInputError(f"the file has no row {repair.row}")
+            old = rows[repair.row - 1]
+            rows[repair.row - 1] = (
+                None if repair.fields is None else {**(old or {}), **repair.fields}
+            )
+        return self._rules.check_rows([row for row in rows if row is not None])
 
     def sample(self, checked: CheckedFile, count: int) -> list[dict[str, Any]]:
         return self._rules.parse_jsonl(checked.content)[:count]

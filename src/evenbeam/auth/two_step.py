@@ -39,6 +39,7 @@ class TwoStep(BaseModel):
             is_auditor=user.is_auditor,
             is_active=user.is_active,
             two_step=cls.is_on(user),
+            last_seen_at=user.last_seen_at,
         )
 
     @classmethod

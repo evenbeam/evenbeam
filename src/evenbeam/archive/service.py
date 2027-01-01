@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import ClassVar
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.agents import AgentPreparation, RegistryService, Stage
@@ -20,12 +20,14 @@ from evenbeam.db.tables import (
     AgentVersionRow,
     AssetRow,
     AssetVersionRow,
+    AuditRow,
     CheckServiceRow,
     OwnSuiteRow,
     ProjectRow,
     PromptRow,
     TeamRow,
     TraceImportRow,
+    UserRow,
     WorkflowRow,
 )
 from evenbeam.errors import ConflictError, NotFoundError
@@ -97,6 +99,7 @@ class ArchiveService:
                     select(TeamRow).where(TeamRow.archived_at.is_not(None))
                 )
                 found += [self._team(team) for team in teams]
+            await self._add_people(session, ids, found)
         if self.delete_on is not None:
             deleted_on = await self.delete_on()
             for thing in found:
@@ -135,6 +138,36 @@ class ArchiveService:
         return row
 
     # ------------------------------------------------------------ parts
+
+    async def _add_people(
+        self, session: AsyncSession, ids: list[int], found: list[ArchivedThing]
+    ) -> None:
+        """Who put each thing away, and why: the newest audit entry says it."""
+        by_target = {
+            self._target(thing.kind, thing.project, self._label(thing)): thing
+            for thing in found
+        }
+        rows = await session.execute(
+            select(AuditRow, UserRow.display_name)
+            .outerjoin(UserRow, UserRow.id == AuditRow.actor_id)
+            .where(
+                AuditRow.target.in_(by_target),
+                AuditRow.action.endswith(".archive"),
+                or_(AuditRow.project_id.in_(ids), AuditRow.project_id.is_(None)),
+            )
+            .order_by(AuditRow.id)
+        )
+        for entry, name in rows.tuples():
+            thing = by_target[entry.target]
+            thing.archived_by, thing.reason = name, entry.reason
+
+    @staticmethod
+    def _label(thing: ArchivedThing) -> str:
+        return thing.key if thing.kind is ArchiveKind.TEAM else thing.name
+
+    @staticmethod
+    def _target(kind: ArchiveKind, project: str | None, name: str) -> str:
+        return f"{kind.value}:{f'{project}/' if project else ''}{name}"
 
     async def _allowed(
         self, session: AsyncSession, principal: Principal, body: ArchiveChange
@@ -236,7 +269,8 @@ class ArchiveService:
             session,
             principal.user_id,
             f"{body.kind.value}.{'archive' if body.archived else 'restore'}",
-            f"{body.kind.value}:{f'{project.slug}/' if project else ''}{name}",
+            ArchiveService._target(body.kind, project.slug if project else None, name),
+            reason=body.reason if body.archived else "",
             project_id=project.id if project else None,
         )
 

@@ -204,6 +204,7 @@ class AccessWorld:
             "asset_id": asset["id"],
             "corpus_id": corpus["id"],
             "import_id": made["id"],
+            "session_id": "0" * 16,
             "candidate_id": (found["items"] if isinstance(found, dict) else found)[0][
                 "id"
             ],

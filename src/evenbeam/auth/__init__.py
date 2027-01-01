@@ -4,6 +4,7 @@ from .accounts import AccountService
 from .authenticator import Authenticator
 from .confirmation import Confirmation
 from .credentials import Passwords, Tokens
+from .device import Device
 from .links import PasswordLinkService
 from .models import (
     ApiKeyCreate,
@@ -12,6 +13,7 @@ from .models import (
     LinkToken,
     LoginRequest,
     MeResponse,
+    OpenSession,
     PasswordChange,
     PasswordConfirm,
     PasswordLinkCreated,
@@ -33,6 +35,7 @@ from .models import (
 )
 from .policy import AccessPolicy
 from .service import AuthService
+from .sessions import SessionService
 from .throttle import LoginThrottle
 from .two_step_service import TwoStepService
 
@@ -45,10 +48,12 @@ __all__ = [
     "AuthService",
     "Authenticator",
     "Confirmation",
+    "Device",
     "LinkToken",
     "LoginRequest",
     "LoginThrottle",
     "MeResponse",
+    "OpenSession",
     "PasswordChange",
     "PasswordConfirm",
     "PasswordLinkCreated",
@@ -64,6 +69,7 @@ __all__ = [
     "RecoveryCodes",
     "Role",
     "SessionGrant",
+    "SessionService",
     "Tokens",
     "TwoStepCode",
     "TwoStepService",

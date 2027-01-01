@@ -93,6 +93,8 @@ class ImportRecord(BaseModel):
     created_by: str | None
     created_at: datetime
     counts: CandidateCounts
+    # The datasets that got its rows.
+    datasets: list[str] = []
 
 
 class ImportDetail(ImportRecord):

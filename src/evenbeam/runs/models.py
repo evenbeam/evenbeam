@@ -50,6 +50,17 @@ class NodeAnswer(BaseModel):
     row: dict[str, Any]
 
 
+class RunFigure(BaseModel):
+    """The first rate that the gate node of a run checked."""
+
+    name: str
+    verdict: str
+    proportion: float
+    lower: float
+    upper: float
+    threshold: float | None = None
+
+
 class RunSummary(BaseModel):
     id: str
     # The project slug of the run.
@@ -73,6 +84,11 @@ class RunSummary(BaseModel):
     # how many they want; None: no model node has started.
     answered: int | None = None
     total: int | None = None
+    # Who started it; None: the night check, or the account is gone.
+    started_by: str | None = None
+    figure: RunFigure | None = None
+    # Why a run failed, in one line.
+    problem: str | None = None
 
 
 class RunPage(BaseModel):

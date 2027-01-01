@@ -153,6 +153,11 @@ class TestRuns:
 
         assert [run["id"] for run in runs] == [second, first]
         assert [run["status"] for run in runs] == ["failed", "succeeded"]
+        assert [run["problem"] for run in runs] == ["model is down", None]
+        assert {run["started_by"] for run in runs} == {"admin"}
+        failed = client.get("/api/v1/runs", params={"status": "failed"})
+        assert [run["id"] for run in failed.json()] == [second]
+        assert failed.headers["X-Total-Count"] == "1"
 
     def test_unknown_run_is_404(self, client):
         response = client.get("/api/v1/runs/does-not-exist")

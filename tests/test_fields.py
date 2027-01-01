@@ -141,6 +141,57 @@ class TestDataset:
         )
         assert good.status_code == 201, good.text
 
+    def test_a_new_file_shows_and_takes_repairs(self, team: Team) -> None:
+        rows = [
+            {"id": f"q{i}", "question": "Refund?", "label": "yes" if i % 2 else "no"}
+            for i in range(40)
+        ]
+        rows[6]["label"], rows[9]["label"] = "Yess", ""
+        content = "\n".join(json.dumps(row) for row in rows).encode()
+        lena = team["lena"]
+
+        def send(path: str, **data: str):
+            return lena.post(
+                f"/api/v1/assets{path}",
+                params=SUPPORT,
+                data={"kind": "dataset", **data},
+                files={"file": ("golden.jsonl", content)},
+            )
+
+        checked = send("/check").json()
+        label = checked["report"]["fields"][2]
+        assert label["rule"]["values"] == ["no", "yes"]
+        assert label["rule"]["required"] is True
+        assert label["fits"] == 38
+        assert [row["row"] for row in checked["wrong_rows"]] == [7, 10]
+        assert checked["wrong_rows"][0]["fields"]["label"] == "Yess"
+
+        rules = json.dumps({"rules": [f["rule"] for f in checked["report"]["fields"]]})
+        assert send("", name="wrong", rules=rules).status_code == 422
+        repairs = json.dumps(
+            {
+                "repairs": [
+                    {"row": 7, "fields": {"label": "yes"}},
+                    {"row": 10, "fields": None},
+                ]
+            }
+        )
+        made = send("", name="right", rules=rules, repairs=repairs)
+        assert made.status_code == 201, made.text
+        assert made.json()["latest"]["rows"] == 39
+        path = f"/api/v1/assets/{made.json()['id']}"
+        found = lena.get(f"{path}/fields").json()
+        assert found["saved"] is True
+        assert found["misfits"] == []
+        saved = lena.get(f"{path}/versions/1/rows").json()["rows"]
+        assert saved[6] == {"id": "q6", "question": "Refund?", "label": "yes"}
+        for bad in (
+            "{",
+            '{"repairs": [{"row": 0}]}',
+            '{"repairs": [{"row": 99, "fields": null}]}',
+        ):
+            assert send("", name="bad", repairs=bad).status_code == 422
+
     def test_wrong_rules_are_refused(self, team: Team) -> None:
         path = self.dataset(team)
         for rules in (

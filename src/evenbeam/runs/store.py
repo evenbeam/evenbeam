@@ -14,6 +14,7 @@ from evenbeam.db.tables import (
     AssetVersionRow,
     GateRunRow,
     ProjectRow,
+    UserRow,
     WorkflowRow,
     WorkflowVersionRow,
 )
@@ -31,6 +32,7 @@ from .models import (
     NodeAnswer,
     NodeRunRecord,
     QueuedRunRow,
+    RunFigure,
     RunPage,
     RunRecord,
     RunSummary,
@@ -43,6 +45,8 @@ class RunStore:
     _JSON = TypeAdapter(dict[str, Any])
     # The node type that decides PASS or FAIL.
     _GATE = "gate"
+    # The longest error text in the list.
+    _PROBLEM = 160
     # The run parameter that names the agent version of a try.
     STARTED_FROM = "started_from"
 
@@ -466,6 +470,7 @@ class RunStore:
         workflow_id: int | None = None,
         project_ids: list[int] | None = None,
         offset: int = 0,
+        status: RunStatus | None = None,
     ) -> RunPage:
         """The newest runs; ``project_ids`` None: of every project."""
         async with self._database.session() as session:
@@ -490,6 +495,8 @@ class RunStore:
                 query = query.where(WorkflowRow.id == workflow_id)
             if project_ids is not None:
                 query = query.where(RunRow.project_id.in_(project_ids))
+            if status is not None:
+                query = query.where(RunRow.status == status.value)
             total = await session.scalar(
                 select(func.count()).select_from(
                     query.with_only_columns(RunRow.id).subquery()
@@ -506,6 +513,8 @@ class RunStore:
             ]
             await self._add_verdicts(session, runs)
             await self._add_counts(session, runs)
+            await self._add_people(session, runs)
+            await self._add_problems(session, runs)
             return RunPage(runs=runs, total=total or 0)
 
     async def workflow_project(self, version_id: int) -> str | None:
@@ -600,7 +609,7 @@ class RunStore:
             .order_by(NodeRunRow.id)
         )
         verdicts = {
-            run_id: found["verdict"]["verdict"]
+            run_id: found["verdict"]
             for run_id, found in outputs.tuples()
             if found and found.get("verdict")
         }
@@ -609,8 +618,62 @@ class RunStore:
         )
         gates = dict(rows.tuples().all())
         for run in runs:
-            run.verdict = verdicts.get(run.id)
+            decided = verdicts.get(run.id)
+            if decided:
+                run.verdict = decided["verdict"]
+                run.figure = cls._figure(decided.get("checks") or [])
             run.gate_id = gates.get(run.id)
+
+    @staticmethod
+    def _figure(checks: Sequence[dict[str, Any]]) -> RunFigure | None:
+        for check in checks:
+            details = check.get("details") or {}
+            if check.get("kind") == "rate" and "proportion" in details:
+                return RunFigure(
+                    name=check["name"],
+                    verdict=check["verdict"],
+                    proportion=details["proportion"],
+                    lower=details["ci_lower"],
+                    upper=details["ci_upper"],
+                    threshold=check.get("threshold"),
+                )
+        return None
+
+    @staticmethod
+    async def _add_people(session: AsyncSession, runs: Sequence[RunSummary]) -> None:
+        rows = await session.execute(
+            select(RunRow.id, UserRow.username)
+            .join(UserRow, UserRow.id == RunRow.started_by)
+            .where(RunRow.id.in_([run.id for run in runs]))
+        )
+        names = dict(rows.tuples().all())
+        for run in runs:
+            run.started_by = names.get(run.id)
+
+    @classmethod
+    async def _add_problems(
+        cls, session: AsyncSession, runs: Sequence[RunSummary]
+    ) -> None:
+        """The first error of each run that failed."""
+        failed = {run.id: run for run in runs if run.status is RunStatus.FAILED}
+        if not failed:
+            return
+        rows = await session.execute(
+            select(RunRow.id, RunRow.error, NodeRunRow.error_message)
+            .outerjoin(
+                NodeRunRow,
+                and_(
+                    NodeRunRow.run_id == RunRow.id,
+                    NodeRunRow.status == NodeRunStatus.FAILED.value,
+                ),
+            )
+            .where(RunRow.id.in_(failed))
+            .order_by(NodeRunRow.id)
+        )
+        for run_id, error, message in rows.tuples():
+            text = (message or error or "").strip()
+            if text and failed[run_id].problem is None:
+                failed[run_id].problem = text.splitlines()[0][: cls._PROBLEM]
 
     @staticmethod
     async def _add_counts(session: AsyncSession, runs: Sequence[RunSummary]) -> None:

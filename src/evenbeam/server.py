@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
-from evenbeam.auth import Authenticator
+from evenbeam.auth import Authenticator, SessionService
 from evenbeam.config.settings import StudioConfig
 from evenbeam.database_errors import DatabaseErrors
 from evenbeam.db import Migrator, Sealer
@@ -121,6 +121,7 @@ class StudioApp(StudioServices):
                 self.accounts,
                 self.password_links,
                 self.two_step,
+                SessionService(self.database),
                 self.authenticator,
                 self.policy,
             ),

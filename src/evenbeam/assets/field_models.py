@@ -1,7 +1,7 @@
 """What each field of a dataset holds, and which values fit."""
 
 from enum import StrEnum
-from typing import Self
+from typing import Any, Self
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -89,6 +89,25 @@ class FieldReport(BaseModel):
     fits: int
     # For a list and for yes or no: how often each value comes.
     values: list[ValueCount] = Field(default_factory=list)
+
+
+class NumberedRow(BaseModel):
+    """One row of a file with its number, from 1."""
+
+    row: int
+    fields: dict[str, Any]
+
+
+class RowRepair(BaseModel):
+    """New values for a row of a file before it is saved. None: leave the
+    row out."""
+
+    row: int = Field(ge=1)
+    fields: dict[str, Any] | None
+
+
+class RowRepairs(BaseModel):
+    repairs: list[RowRepair] = Field(max_length=1000)
 
 
 class DatasetFields(BaseModel):

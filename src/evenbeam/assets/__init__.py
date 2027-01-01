@@ -5,7 +5,12 @@ nodes import this package, so the package itself imports no service.
 """
 
 from .checks import UploadRules
-from .field_models import DatasetFields, FieldRule, FieldRules
+from .field_models import (
+    DatasetFields,
+    FieldRule,
+    FieldRules,
+    NumberedRow,
+)
 from .fields import FieldCheck
 from .models import (
     ASSET_NAME,
@@ -38,6 +43,7 @@ __all__ = [
     "FieldRule",
     "FieldRules",
     "MediaType",
+    "NumberedRow",
     "OfficialMark",
     "RowsVersion",
     "UploadRules",

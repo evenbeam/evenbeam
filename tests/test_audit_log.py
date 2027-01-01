@@ -60,6 +60,23 @@ class TestRefused:
         ]
 
 
+class TestFind:
+    @staticmethod
+    def find(studio, **params) -> set[str]:
+        log = studio[0].post("/api/v1/audit/search", json=params)
+        assert log.status_code == 200
+        return {entry["action"].split(".")[0] for entry in log.json()}
+
+    def test_area_and_text(self, studio) -> None:
+        Team(studio[0])
+        assert "team" in self.find(studio)
+        assert self.find(studio, area="access") >= {"user", "team"}
+        assert self.find(studio, area="providers") == set()
+        assert self.find(studio, search="USER:CAN") == {"auth", "user"}
+        # A sign that SQL uses for "any text" is only a sign here.
+        assert self.find(studio, search="%") == set()
+
+
 class TestAlerts:
     def test_only_for_who_reads_the_log(self, studio) -> None:
         assert Team(studio[0])["lena"].get(ALERTS).status_code == 403

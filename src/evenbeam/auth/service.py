@@ -45,6 +45,7 @@ from .two_step import TwoStep
 
 class AuthService:
     SESSION_TTL = timedelta(hours=12)
+    SEEN_EVERY = timedelta(minutes=5)
 
     def __init__(
         self,
@@ -108,7 +109,12 @@ class AuthService:
     # ---------------------------------------------------------- sessions
 
     async def login(
-        self, username: str, password: str, address: str, code: str | None = None
+        self,
+        username: str,
+        password: str,
+        address: str,
+        code: str | None = None,
+        device: str = "",
     ) -> SessionGrant:
         attempt = await self._throttle.enter(address, username)
         async with self._database.session() as session, session.begin():
@@ -134,7 +140,9 @@ class AuthService:
                 )
                 grant = None
             else:
-                grant = await self._start_session(session, user, password, address)
+                grant = await self._start_session(
+                    session, user, password, address, device
+                )
         if grant is None and needs_code and code is None:
             await self._throttle.release(address, username, attempt)
             raise CodeNeededError()
@@ -146,7 +154,12 @@ class AuthService:
         return grant
 
     async def _start_session(
-        self, session: AsyncSession, user: UserRow, password: str, address: str
+        self,
+        session: AsyncSession,
+        user: UserRow,
+        password: str,
+        address: str,
+        device: str,
     ) -> SessionGrant:
         if user.password_hash and self._passwords.needs_rehash(user.password_hash):
             user.password_hash = self._passwords.hash(password)
@@ -160,6 +173,7 @@ class AuthService:
                 created_at=now,
                 expires_at=now + self.SESSION_TTL,
                 confirmed_at=now,
+                device=device,
             )
         )
         # Expired sessions of this user go when a new one starts.
@@ -191,13 +205,19 @@ class AuthService:
             )
 
     async def from_session(self, token: str) -> Principal:
-        async with self._database.session() as session:
+        async with self._database.session() as session, session.begin():
             row = await session.get(SessionRow, Tokens.digest(token))
             if row is None or self._expired(row.expires_at):
                 raise UnauthenticatedError("session expired. Sign in again")
             user = await session.get(UserRow, row.user_id)
             if user is None or not user.is_active:
                 raise UnauthenticatedError()
+            now = datetime.now(UTC)
+            # Not on each request: one write in some minutes is enough.
+            if user.last_seen_at is None or self._expired(
+                user.last_seen_at + self.SEEN_EVERY
+            ):
+                user.last_seen_at = now
             principal = await self._principal(session, user, "session", row.csrf_token)
             return principal.model_copy(update={"confirmed_at": row.confirmed_at})
 

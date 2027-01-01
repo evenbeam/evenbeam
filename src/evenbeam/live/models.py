@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from evenbeam.assets import DatasetFields, NumberedRow
 from evenbeam.flow import AgentFlow
 
 
@@ -58,6 +59,10 @@ class FileCheck(BaseModel):
     rows: int | None = None
     fields: list[str] = []
     sample: list[dict[str, Any]] = []
+    # What each field holds: the sent rules, or those found in the rows.
+    report: DatasetFields | None = None
+    # The rows of ``report.misfits``, so that the user can repair them.
+    wrong_rows: list[NumberedRow] = []
     characters: int | None = None
     text: str | None = None
 
@@ -98,3 +103,5 @@ class PieceQuestion(BaseModel):
 
 class DocumentPieces(BaseModel):
     pieces: list[str]
+    # How near each piece is to the question, from 0 to 1. Empty: not known.
+    scores: list[float] = []

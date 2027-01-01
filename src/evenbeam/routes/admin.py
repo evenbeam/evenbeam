@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Query, Request
 from pydantic import AwareDatetime
 
-from evenbeam.audit import AuditEntry, AuditLog
+from evenbeam.audit import AuditEntry, AuditLog, AuditSearch
 from evenbeam.audit.alerts import SecurityAlerts
 from evenbeam.audit.models import SecurityAlert
 from evenbeam.auth import (
@@ -86,6 +86,12 @@ class AdminRoutes:
         self.router.add_api_route(
             "/audit", self.list_audit, methods=["GET"], response_model=list[AuditEntry]
         )
+        self.router.add_api_route(
+            "/audit/search",
+            self.search_audit,
+            methods=["POST"],
+            response_model=list[AuditEntry],
+        )
 
     async def list_users(self, request: Request) -> list[UserRecord]:
         self._policy.require(await self._auth.principal(request), "user.manage")
@@ -156,5 +162,25 @@ class AdminRoutes:
         time with its zone; ``until`` itself is not in the list."""
         self._policy.require(await self._auth.principal(request), "audit.read")
         return await self._audit.list(
-            limit, action, actor=actor, before=before, since=since, until=until
+            limit,
+            action,
+            actor=actor,
+            before=before,
+            since=since,
+            until=until,
+        )
+
+    async def search_audit(
+        self, body: AuditSearch, request: Request
+    ) -> list[AuditEntry]:
+        """Newest first. ``search``: a part of the person, the action or the
+        target."""
+        self._policy.require(await self._auth.principal(request), "audit.read")
+        return await self._audit.list(
+            body.limit,
+            kinds=body.area.kinds if body.area else (),
+            search=body.search,
+            before=body.before,
+            since=body.since,
+            until=body.until,
         )

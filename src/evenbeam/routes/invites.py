@@ -7,6 +7,7 @@ from evenbeam.auth import (
     AccessPolicy,
     Authenticator,
     AuthService,
+    Device,
     LinkToken,
     MeResponse,
 )
@@ -79,6 +80,11 @@ class InviteRoutes:
         """Sign up with the link, then sign in: the response sets the cookies."""
         address = self._auth.address(request)
         await self._invites.accept(body.token, body, address)
-        grant = await self._auth_service.login(body.username, body.password, address)
+        grant = await self._auth_service.login(
+            body.username,
+            body.password,
+            address,
+            device=Device.of(request.headers.get("user-agent")),
+        )
         self._auth.set_cookies(response, grant)
         return self._policy.describe(grant.principal)

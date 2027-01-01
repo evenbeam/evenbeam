@@ -184,29 +184,39 @@ class FieldGuess:
         {"question", "input", "text", "query", "message", "prompt"}
     )
 
-    @classmethod
-    def of(cls, rows: list[Row]) -> list[FieldRule]:
-        names = list(dict.fromkeys(name for row in rows for name in row))
-        return [cls._rule(name, rows) for name in names[:100]]
+    # In a new file a list value of one row, and a hole in a column that is
+    # almost full, are more likely mistakes.
+    ALMOST_FULL: ClassVar[float] = 0.95
 
     @classmethod
-    def _rule(cls, name: str, rows: list[Row]) -> FieldRule:
+    def of(cls, rows: list[Row], new_file: bool = False) -> list[FieldRule]:
+        """``new_file``: also show what looks like a mistake."""
+        names = list(dict.fromkeys(name for row in rows for name in row))
+        return [cls._rule(name, rows, new_file) for name in names[:100]]
+
+    @classmethod
+    def _rule(cls, name: str, rows: list[Row], new_file: bool) -> FieldRule:
         values = [
             value for row in rows if not FieldCheck._empty(value := row.get(name))
         ]
+        full = len(values) == len(rows)
+        if new_file:
+            full = len(values) >= cls.ALMOST_FULL * len(rows)
         kind = cls._kind(name, values)
         return FieldRule(
             name=name[:200],
             kind=kind,
             use=cls._use(name),
-            required=len(values) == len(rows),
+            required=full,
             unique=name == "id",
-            values=(
-                sorted({str(value) for value in values})
-                if kind is FieldKind.CHOICE
-                else []
-            ),
+            values=cls._list(values, new_file) if kind is FieldKind.CHOICE else [],
         )
+
+    @classmethod
+    def _list(cls, values: list[Any], new_file: bool) -> list[str]:
+        found = Counter(str(value) for value in values)
+        often = [value for value, count in found.items() if count > 1]
+        return sorted(often if new_file and often else found)
 
     @classmethod
     def _kind(cls, name: str, values: list[Any]) -> FieldKind:

@@ -150,6 +150,8 @@ class AccessCalls:
             "POST /assets/{asset_id}/versions/{number}/pieces": Call(
                 json={"question": "q"}, path={"asset_id": ids["corpus_id"]}
             ),
+            "POST /audit/search": Call(json={}),
+            "POST /imports/{import_id}/records": Call(json={}),
             "POST /imports": Call(
                 data={"format": "jsonl"},
                 file=("t.jsonl", b'{"question": "secret-trace 2"}\n'),

@@ -5,6 +5,10 @@
 Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 
 ### Added
+- The browsers where a user is signed in (`GET /me/sessions`), and the end of one of them (`DELETE /me/sessions/{id}`).
+- `GET /runs` has the filter `status` and names the first figure of a run, its problem and who started it. `GET /audit` has the filters `area` and `search`.
+- A user has `last_seen_at`. An archived thing has who archived it and why.
+- Migrations 0022 to 0032.
 - The last checks of each live version (`/revalidation/versions`), the model use of the last 24 hours by hour, and an estimate that tells when a local model is not in memory and its first answer waits.
 - Answers to a comment stay below it as one talk. A comment names a person with `@username`: the talk stays in the inbox of this person until they answer or have seen it. Only people who read the project can be named.
 - Tokens of each model: who used what today, by hour, and a daily limit for each person, for everybody together, for one person or for one project (`/admin/model-tokens`, `/projects/{slug}/model-tokens`). When the limit is used up the calls of this model stop. A trial in Studio can go on with another model, a gate never does.

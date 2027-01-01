@@ -29,6 +29,9 @@ class ArchivedThing(BaseModel):
     # None: a team.
     project: str | None
     archived_at: datetime | None
+    # Who put it away and why; None: not known.
+    archived_by: str | None = None
+    reason: str = ""
     # When the installation deletes it for good; None: it stays.
     deleted_on: datetime | None = None
 
@@ -39,6 +42,8 @@ class ArchiveChange(BaseModel):
     # The project of an agent; not used for the others.
     project: str | None = None
     archived: bool
+    # Why, for the archive and the audit log.
+    reason: str = Field(default="", max_length=500)
 
 
 class DescribedKind(StrEnum):

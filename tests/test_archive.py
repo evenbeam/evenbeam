@@ -45,6 +45,12 @@ class TestArchive:
         assert self.put(lena, "agent", "bot", False).status_code == 200
         assert self.names(lena, "/api/v1/agents", "slug") == ["bot"]
 
+    def test_who_and_why(self, team: Team) -> None:
+        body = {"kind": "agent", "key": "bot", "archived": True, "reason": "too old"}
+        team["lena"].put("/api/v1/archive", json={**body, **SUPPORT})
+        thing = team["lena"].get("/api/v1/archive").json()[0]
+        assert (thing["archived_by"], thing["reason"]) == ("lena", "too old")
+
     def test_a_live_agent_stays(self, team: Team) -> None:
         lena = team["lena"]
         lena.post("/api/v1/agents/bot/versions", params=SUPPORT, json=SPEC)

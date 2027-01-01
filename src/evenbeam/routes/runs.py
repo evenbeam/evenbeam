@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from evenbeam.auth import Authenticator
+from evenbeam.engine import RunStatus
 from evenbeam.runs import (
     NodeAnswer,
     QueuedRun,
@@ -113,13 +114,14 @@ class RunRoutes:
         offset: int = Query(default=0, ge=0),
         workflow_id: int | None = None,
         project: str | None = None,
+        status: RunStatus | None = None,
     ) -> list[RunSummary]:
         """The newest runs of ``?project=`` (without it, of every project);
         with ``workflow_id``, only the runs of that saved workflow. The
         X-Total-Count header has the count of all that match."""
         principal = await self._auth.principal(request)
         ids = await self._service.project_ids(principal, project)
-        page = await self._service.list(limit, workflow_id, ids, offset)
+        page = await self._service.list(limit, workflow_id, ids, offset, status)
         response.headers["X-Total-Count"] = str(page.total)
         return page.runs
 

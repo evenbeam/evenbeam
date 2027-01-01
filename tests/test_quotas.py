@@ -88,6 +88,8 @@ class TestTheLastTokens:
         assert other == {"tokens_per_day": 1000, "tokens_today": 0}
         admin = next(p for p in raised["people"] if p["username"] == "admin")
         assert (admin["own"], raised["tokens_per_day"]) == (1_000_000, 1000)
+        days = [day["tokens"] for day in raised["days"]]
+        assert days == [0] * 6 + [mine["tokens_today"]]
         assert gate["verdict"] == "PASS"
 
     def test_only_an_admin_sees_and_sets_them(self, tmp_path):

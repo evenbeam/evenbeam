@@ -111,12 +111,15 @@ class AssetRoutes:
         description: Annotated[str, Form(max_length=2000)] = "",
         suite: Annotated[str | None, Form()] = None,
         fields: Annotated[list[str] | None, Form(max_length=50)] = None,
+        rules: Annotated[str | None, Form(max_length=200_000)] = None,
+        repairs: Annotated[str | None, Form(max_length=1_000_000)] = None,
         project: str | None = None,
     ) -> AssetDetail:
         """Upload a JSONL dataset or a PDF/DOCX/TXT corpus as version 1 into
         ``?project=`` (default: the user's personal project). With ``suite``,
         every row must have the fields of that suite. ``fields`` names them
-        directly, for the questions of one agent."""
+        directly, for the questions of one agent. ``rules`` is JSON of
+        FieldRules: every row must fit. ``repairs`` is JSON of RowRepairs."""
         principal = await self._auth.principal(request)
         content = await UploadReader.read(file)
         return await self._service.create(
@@ -129,6 +132,8 @@ class AssetRoutes:
             suite,
             project,
             fields,
+            rules,
+            repairs,
         )
 
     async def check(
@@ -138,15 +143,18 @@ class AssetRoutes:
         file: Annotated[UploadFile, File()],
         suite: Annotated[str | None, Form()] = None,
         fields: Annotated[list[str] | None, Form(max_length=50)] = None,
+        rules: Annotated[str | None, Form(max_length=200_000)] = None,
         project: str | None = None,
     ) -> FileCheck:
         """The checks of an upload without the upload: the first rows or the
-        first text, or what is wrong. Nothing is stored."""
+        first text, or what is wrong. ``rules`` is JSON of FieldRules to try
+        on the rows. Nothing is stored."""
         principal = await self._auth.principal(request)
         content = await UploadReader.read(file)
         return await self._corpora.check(
             principal,
             kind,
+            rules,
             filename=file.filename or "",
             content=content,
             suite=suite,

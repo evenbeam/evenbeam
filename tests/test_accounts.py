@@ -61,6 +61,16 @@ class TestDeactivation:
         )
         assert old.status_code == 401
 
+    def test_the_list_says_who_was_here(self, pair):
+        admin = pair[0]
+        admin.post("/api/v1/users", json={"username": "new", "password": PASSWORD})
+        seen = {
+            user["username"]: user["last_seen_at"]
+            for user in admin.get("/api/v1/users").json()
+        }
+        assert seen["admin"]
+        assert seen["new"] is None
+
     def test_admins_only_and_never_yourself(self, pair):
         admin, lena, _ = pair
         body = {"is_active": False}
@@ -247,3 +257,36 @@ class TestAuditFilter:
         assert client.get("/api/v1/audit", params=new).json()
         bad = client.get("/api/v1/audit", params={"since": "2020-01-01T00:00:00"})
         assert bad.status_code == 422
+
+
+class TestOpenSessions:
+    CHROME = (
+        "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/141.0 Safari/537.36"
+    )
+
+    def test_a_user_sees_and_ends_the_own_sessions(self, pair):
+        admin, lena, _ = pair
+        phone = TestClient(admin.app, headers={"User-Agent": self.CHROME})
+        StudioTestClient.sign_in(phone, "lena", PASSWORD)
+        mine = lena.get("/api/v1/me/sessions").json()
+        assert [item["here"] for item in mine] == [True, False]
+        assert mine[1]["device"] == "Chrome, Windows"
+
+        path = f"/api/v1/me/sessions/{mine[1]['id']}"
+        assert admin.delete(path).status_code == 404
+        assert phone.get("/api/v1/me").status_code == 200
+        assert lena.delete(path).status_code == 204
+        assert phone.get("/api/v1/me").status_code == 401
+        assert len(lena.get("/api/v1/me/sessions").json()) == 1
+
+    def test_an_empty_or_wild_id_ends_nothing(self, pair):
+        _, lena, _ = pair
+        assert lena.delete("/api/v1/me/sessions/%25").status_code == 404
+        assert lena.get("/api/v1/me").status_code == 200
+
+    def test_an_api_key_sees_no_sessions(self, pair):
+        admin, lena, _ = pair
+        key = lena.post("/api/v1/me/api-keys", json={"name": "ci"}).json()["key"]
+        bearer = {"Authorization": f"Bearer {key}"}
+        answer = TestClient(admin.app).get("/api/v1/me/sessions", headers=bearer)
+        assert answer.status_code == 403

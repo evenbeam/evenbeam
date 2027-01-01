@@ -21,7 +21,8 @@ class AccessRules:
             POST /assets/{asset_id}/versions/{number}/text
             POST /assets/{asset_id}/versions/{number}/pieces
             GET /imports  GET /imports/{import_id}
-            GET /imports/{import_id}/candidates  GET /prompts  GET /prompts/in-use
+            GET /imports/{import_id}/candidates  POST /imports/{import_id}/records
+            GET /prompts  GET /prompts/in-use
             GET /prompts/{prompt_id}  GET /prompts/{prompt_id}/diff
             GET /runs  GET /runs/compare  GET /runs/queue  GET /runs/{run_id}
             GET /runs/{run_id}/version-spec
@@ -116,6 +117,7 @@ class AccessRules:
         DELETE /me/api-keys/{prefix}  POST /me/password-links/cancel
         POST /me/password-links/seen  POST /auth/logout  POST /me/confirm
         POST /me/two-step/start  POST /me/two-step/on  POST /me/two-step/off
+        GET /me/sessions  DELETE /me/sessions/{session_id}
     """
     PUBLIC = """
         POST /auth/login  POST /password-links/preview  POST /password-links/use
@@ -123,7 +125,7 @@ class AccessRules:
     """
     # Rules of their own, each with its own test.
     OTHER = """
-        GET /audit  GET /audit/alerts  POST /projects  GET /projects/{slug}  GET /teams/{team}/messages
+        GET /audit  POST /audit/search  GET /audit/alerts  POST /projects  GET /projects/{slug}  GET /teams/{team}/messages
         GET /revalidation/nights/{night_id}
         GET /labs/{lab}/{path:path}  POST /labs/{lab}/{path:path}
         PUT /labs/{lab}/{path:path}  DELETE /labs/{lab}/{path:path}

@@ -24,15 +24,23 @@ class CorpusService:
         self._desk = desk
 
     async def check(
-        self, principal: Principal, kind: AssetKind, **upload: Any
+        self,
+        principal: Principal,
+        kind: AssetKind,
+        rules: str | None = None,
+        **upload: Any,
     ) -> FileCheck:
-        """The first rows or the first text of a file before it is saved."""
+        """The first rows or the first text of a file before it is saved. For
+        a dataset also what each field holds, and the rows that do not fit."""
         checked = await self._assets.check(principal, kind, **upload)
         if checked.media_type is MediaType.JSONL:
+            report, misfits = self._assets.read_fields(checked, rules)
             return FileCheck(
                 rows=checked.rows,
                 fields=checked.fields,
                 sample=self._assets.sample(checked, self.SAMPLE_ROWS),
+                report=report,
+                wrong_rows=misfits,
             )
         try:
             text = await self._desk.search.read(checked.media_type, checked.content)
@@ -76,11 +84,10 @@ class CorpusService:
             top_k=body.top_k,
         )
         try:
-            return DocumentPieces(
-                pieces=await self._desk.search.find(step, body.question)
-            )
+            pieces, scores = await self._desk.search.find_scored(step, body.question)
         except LabCallError as error:
             raise DocumentUnreadError(str(error)) from error
+        return DocumentPieces(pieces=pieces, scores=scores)
 
     @classmethod
     def _places(cls, text: str, find: str) -> list[int]:

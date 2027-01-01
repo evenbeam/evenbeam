@@ -6,9 +6,9 @@ over a limit. New work of a project or a person without room answers 429
 until the next day (UTC), and the audit log gets ``quota.exceeded``.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.audit import AuditLog
@@ -30,6 +30,7 @@ from evenbeam.projects import ProjectScope
 from .by_model import ModelTokenService
 from .ledger import TokenLedger
 from .models import (
+    DayTokens,
     EverybodyTokens,
     OwnTokens,
     PersonLimit,
@@ -42,6 +43,8 @@ from .models import (
 
 class QuotaService:
     PERMISSION_SET = "platform.admin"
+    # The days that the chart of the people shows.
+    DAYS = 7
     PERMISSION_READ = "agent.read"
 
     def __init__(self, database: Database, policy: AccessPolicy) -> None:
@@ -128,6 +131,17 @@ class QuotaService:
 
     # ------------------------------------------------------------ people
 
+    @classmethod
+    async def _days(cls, session: AsyncSession, today: date) -> list[DayTokens]:
+        days = [today - timedelta(days=back) for back in reversed(range(cls.DAYS))]
+        rows = await session.execute(
+            select(UserUsageRow.day, func.sum(UserUsageRow.tokens))
+            .where(UserUsageRow.day >= days[0])
+            .group_by(UserUsageRow.day)
+        )
+        used = dict(rows.tuples().all())
+        return [DayTokens(day=day, tokens=int(used.get(day) or 0)) for day in days]
+
     async def people(self, principal: Principal) -> PersonLimits:
         """The daily tokens of every person (platform admin)."""
         self._policy.require(principal, self.PERMISSION_SET)
@@ -146,6 +160,7 @@ class QuotaService:
                 )
             ).tuples()
             return PersonLimits(
+                days=await self._days(session, day),
                 tokens_per_day=await self.ledger.everybody(session),
                 people=[
                     PersonLimit(

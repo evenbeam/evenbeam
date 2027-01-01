@@ -565,6 +565,13 @@ class TraceImportService:
             .all()
         )
         names = await self._usernames(session, {row.created_by})
+        datasets = await session.scalars(
+            select(AssetRow.name)
+            .join(AssetVersionRow, AssetVersionRow.asset_id == AssetRow.id)
+            .join(CandidateRow, CandidateRow.dataset_version_id == AssetVersionRow.id)
+            .where(CandidateRow.import_id == row.id)
+            .distinct()
+        )
         return ImportRecord(
             id=row.id,
             project=project.slug,
@@ -577,4 +584,5 @@ class TraceImportService:
             created_by=names.get(row.created_by) if row.created_by else None,
             created_at=row.created_at,
             counts=CandidateCounts(**counts),
+            datasets=sorted(datasets),
         )

@@ -246,7 +246,7 @@ class TestAssetApi:
         )
 
         assert found.status_code == 200, found.text
-        assert found.json() == {"pieces": ["Refund in 30 days."]}
+        assert found.json()["pieces"] == ["Refund in 30 days."]
 
     def test_a_file_is_checked_without_an_upload(self, gates):
         def check(name: str, content: bytes, kind: str, user=gates.admin):

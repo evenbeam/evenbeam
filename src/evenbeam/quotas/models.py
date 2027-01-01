@@ -89,11 +89,20 @@ class PersonLimit(BaseModel):
     tokens_today: int
 
 
+class DayTokens(BaseModel):
+    """The tokens of all people on one day (UTC)."""
+
+    day: date
+    tokens: int
+
+
 class PersonLimits(BaseModel):
     """Everybody's daily tokens (platform admin)."""
 
     tokens_per_day: int | None
     people: list[PersonLimit]
+    # The last seven days, today too; a day without calls has 0.
+    days: list[DayTokens] = []
 
 
 class ModelLimit(BaseModel):

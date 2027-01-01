@@ -95,7 +95,7 @@ class TestAccessMatrix:
     def test_the_rules_of_their_own(self, world):
         few = {"auditor", "sysadmin"}
         others = set(world.PEOPLE) - few - {"anonymous"}
-        audit = ["GET /api/v1/audit"]
+        audit = ["GET /api/v1/audit", "POST /api/v1/audit/search"]
         assert self.wrong(world, audit, dict.fromkeys(others, self.REFUSED)) == []
         for who in few:
             assert world.ask(who, audit[0]).status_code == 200

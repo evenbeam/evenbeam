@@ -361,8 +361,9 @@ class RunService:
         workflow_id: int | None = None,
         project_ids: list[int] | None = None,
         offset: int = 0,
+        status: RunStatus | None = None,
     ) -> RunPage:
-        return await self._store.list(limit, workflow_id, project_ids, offset)
+        return await self._store.list(limit, workflow_id, project_ids, offset, status)
 
     async def compare(self, a: str, b: str) -> RunComparison:
         return RunComparer().compare(await self._store.get(a), await self._store.get(b))

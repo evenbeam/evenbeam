@@ -162,6 +162,7 @@ class UserRecord(BaseModel):
     is_active: bool
     # Signs in with a code of the phone too.
     two_step: bool = False
+    last_seen_at: datetime | None = None
 
 
 class UserUpdate(BaseModel):
@@ -238,6 +239,17 @@ class PasswordLinkRecord(BaseModel):
     seen_at: datetime | None
     # True: the link still works.
     open: bool
+
+
+class OpenSession(BaseModel):
+    """A browser where the user is signed in."""
+
+    id: str
+    # For example "Chrome, Windows"; empty: not known.
+    device: str
+    created_at: datetime
+    # True: the session that asks.
+    here: bool
 
 
 class ApiKeyCreate(BaseModel):
