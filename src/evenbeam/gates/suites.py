@@ -21,11 +21,10 @@ class SuiteStore:
         self._datasets = Path(datasets_dir)
 
     def load(self, name: str) -> Suite:
-        if not name.replace("-", "").replace("_", "").isalnum():
-            raise NotFoundError(f"suite '{name}' does not exist")
+        # Only a name of the folder: a path never comes from the request.
+        if name not in self.names():
+            raise NotFoundError(f"suite '{name[:80]}' does not exist")
         path = self._suites / f"{name}.yaml"
-        if not path.is_file():
-            raise NotFoundError(f"suite '{name}' does not exist")
         return Suite.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
 
     def names(self) -> list[str]:

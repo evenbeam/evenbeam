@@ -126,6 +126,7 @@ Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 - A request over 12 MB is refused before it is read. An answer of the API never runs as a page.
 
 ### Fixed
+- A very long name of a suite gives a clear answer, not an error of the server.
 - `CORS_ALLOWED_ORIGINS` refuses `*`: each origin needs its name.
 - Two people who save or go live at the same moment: one gets 409. Before, it was a server error or two live versions.
 - The quota of a day counts requests at the same time and the model calls of the labs, and stops a gate that is at work.

@@ -5,6 +5,7 @@ from gate_setup import AGENT, GateStudio
 
 from evenbeam.agents import VersionSpec
 from evenbeam.engine import WorkflowValidator
+from evenbeam.errors import NotFoundError
 from evenbeam.gates import Suite, SuiteCompiler, SuiteStore
 from evenbeam.nodes import StudioCatalog
 
@@ -145,6 +146,12 @@ class TestSuites:
             for baseline in (spec, None):
                 workflow = SuiteCompiler(suite).compile("t/a@v1", spec, baseline)
                 assert WorkflowValidator(catalog).validate(workflow) == [], name
+
+    @pytest.mark.parametrize("name", ["a" * 5000, "../chat", "chat\0", "", "."])
+    def test_a_name_that_is_no_suite_is_not_found(self, name):
+        store = SuiteStore(str(self.ROOT / "suites"), str(self.ROOT / "datasets"))
+        with pytest.raises(NotFoundError):
+            store.load(name)
 
     def test_inconsistent_suite_is_rejected(self):
         with pytest.raises(ValueError, match="needs a scorer"):
