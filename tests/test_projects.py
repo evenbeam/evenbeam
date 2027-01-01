@@ -63,9 +63,8 @@ class World:
         self.dataset_id = dataset["id"]
         self.dataset_version = dataset["latest"]["id"]
         self.sha = dataset["latest"]["sha256"]
-        self.prompt_id = alice.post(
-            "/api/v1/prompts", params=support, json={"name": "p", "template": "T"}
-        ).json()["id"]
+        # The version put its prompt in the library.
+        self.prompt_id = alice.get("/api/v1/prompts", params=support).json()[0]["id"]
         workflow = json.loads(json.dumps(LOADER).replace("SHA", self.sha))
         saved = alice.post(
             "/api/v1/workflows", params=support, json={"workflow": workflow}

@@ -5,6 +5,7 @@ import json
 
 import httpx
 import pytest
+from node_fakes import FakeChatClient
 from studio_client import StudioTestClient
 
 from evenbeam.client.labs import LabClient
@@ -83,7 +84,9 @@ class TestLabSets:
             {"schema": "http://s", "memory": "http://m"},
             transport=httpx.MockTransport(handle),
         )
-        catalog = StudioCatalog.build({"lab_client": client})
+        catalog = StudioCatalog.build(
+            {"lab_client": client, "chat_client": FakeChatClient({})}
+        )
         node = catalog.create("n", node_type, config)
         inputs = {
             "dataset": Dataset(
