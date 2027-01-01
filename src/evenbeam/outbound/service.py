@@ -67,6 +67,12 @@ class OutboundService:
             session.add(row)
         elif purpose not in row.purpose.split(", "):
             row.purpose = f"{row.purpose}, {purpose}"
+        if row.state == HostState.REFUSED.value:
+            # The no was for an earlier request: an admin looks at this one.
+            row.state = HostState.ASKED.value
+            row.asked_by = principal.user_id
+            row.asked_at = datetime.now(UTC)
+            row.decided_by = None
         if principal.is_admin and row.state == HostState.ASKED.value:
             row.state = HostState.ALLOWED.value
             row.decided_by = principal.user_id

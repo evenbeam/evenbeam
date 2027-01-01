@@ -6,13 +6,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.assets.documents import FlowDocuments
 from evenbeam.auth import Principal
-from evenbeam.client.counting import CountingChat
+from evenbeam.client.errors import SpentError
 from evenbeam.client.hurried import HurriedChat
 from evenbeam.client.lab_directory import LabDirectory
 from evenbeam.client.lab_space import LabSpace
 from evenbeam.client.labs import LabClient
 from evenbeam.client.patient import ChatClient
-from evenbeam.errors import InvalidInputError
+from evenbeam.client.spending import Spender, Spending
+from evenbeam.errors import InvalidInputError, QuotaExceededError
 from evenbeam.flow import (
     AgentFlow,
     CorpusReader,
@@ -67,21 +68,27 @@ class QuestionDesk:
         project_id: int,
         flow: AgentFlow,
         fields: dict[str, Any],
+        for_person: bool = True,
     ) -> FlowAnswer:
-        """``flow`` names each corpus by its sha256. Raises NotAskedError when
-        a service does not answer."""
+        """``flow`` names each corpus by its sha256. ``for_person`` False: a
+        question of an app, which the project pays and not the owner of the
+        key. Raises NotAskedError when a service does not answer."""
         self._check(flow, fields)
         await self._check_search(flow)
         await self._providers.check(principal, project_id, set(flow.models()))
-        await self._quotas.check(principal, project_id)
+        payer = principal if for_person else None
+        await self._quotas.check(payer, project_id)
         LabSpace.enter(project_id)
-        counting = CountingChat(self._chat)
+        spender = Spender(
+            project_id=project_id, user_id=payer.user_id if payer else None
+        )
+        Spending.enter(spender, self._quotas.ledger)
         try:
-            return await FlowRunner(HurriedChat(counting), self._search).answer(
+            return await FlowRunner(HurriedChat(self._chat), self._search).answer(
                 flow, fields
             )
-        finally:
-            await self._quotas.add(project_id, counting.calls, counting.tokens)
+        except SpentError as error:
+            raise QuotaExceededError(str(error)) from error
 
     @classmethod
     def _check(cls, flow: AgentFlow, fields: dict[str, Any]) -> None:

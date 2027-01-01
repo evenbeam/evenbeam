@@ -199,6 +199,15 @@ class TestServiceCheck:
         outside.answer = lambda _: httpx.Response(200, json={"ok": 1})
         assert gates.gate(number, suite="", force=True)["verdict"] == "ERROR"
 
+    def test_a_refused_address_can_be_asked_again(self, gates):
+        Outside(gates.studio)
+        lead = gates.users["lead"]
+        host = "/api/v1/admin/outbound/checks.example.com"
+        lead.put(f"{SERVICES}/labels", json={"url": self.URL})
+        gates.admin.put(host, json={"state": "refused"})
+        again = lead.put(f"{SERVICES}/labels", json={"url": self.URL})
+        assert again.json()["state"] == "asked"
+
     def test_local_only_sends_nothing_to_the_internet(self, gates):
         outside = Outside(gates.studio, mode="local-only")
         gates.admin.put(f"{SERVICES}/labels", json={"url": self.URL})

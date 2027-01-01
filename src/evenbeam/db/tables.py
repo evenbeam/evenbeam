@@ -70,6 +70,10 @@ class RunRow(Base):
     # The hash of the dataset files that the workflow names by path; empty
     # when it names none. A continued run needs the same files.
     file_print: Mapped[str | None] = mapped_column(String(64))
+    # Who pays with their daily tokens; None: the system.
+    started_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
 
     nodes: Mapped[list["NodeRunRow"]] = relationship(
         back_populates="run",
@@ -873,6 +877,52 @@ class ProjectUsageRow(Base):
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     requests: Mapped[int] = mapped_column(Integer, default=0)
     tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class UserQuotaRow(Base):
+    """The daily tokens of one person. No row: what everybody has."""
+
+    __tablename__ = "user_quotas"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    tokens_per_day: Mapped[int]
+    updated_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime]
+
+
+class UserUsageRow(Base):
+    """Model requests and tokens of one person on one day (UTC), all
+    projects together."""
+
+    __tablename__ = "user_usage"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+    tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class TokenHoldRow(Base):
+    """Room that a model call keeps until its answer is there."""
+
+    __tablename__ = "token_holds"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    requests: Mapped[int]
+    tokens: Mapped[int]
+    at: Mapped[datetime]
 
 
 class LiveCallRow(Base):

@@ -57,7 +57,9 @@ class LiveService:
             ref = RegistryService.ref(row.slug, agent.slug, version.number)
         start = time.perf_counter()
         try:
-            answer = await self._desk.ask(principal, project_id, flow, body.fields())
+            answer = await self._desk.ask(
+                principal, project_id, flow, body.fields(), for_person=False
+            )
         except NotAskedError as error:
             await self._count(version_id, time.perf_counter() - start, False)
             raise AgentBusyError(str(error)) from error

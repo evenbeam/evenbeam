@@ -7,14 +7,19 @@ from typing import Any, ClassVar
 import httpx
 
 from evenbeam.auth import AccessPolicy, Principal
+from evenbeam.client.errors import SpentError
+from evenbeam.client.lab_cost import LabCalls, LabCost
 from evenbeam.client.lab_space import LabSpace
+from evenbeam.client.labs import LabClient
+from evenbeam.client.spending import Spender
 from evenbeam.db import Database
-from evenbeam.errors import ForbiddenError, NotFoundError
+from evenbeam.errors import ForbiddenError, NotFoundError, QuotaExceededError
 from evenbeam.projects import ProjectScope
+from evenbeam.quotas import QuotaService
 from evenbeam.runs import RunService
 from evenbeam.runs.model_names import ModelNames
 from evenbeam.runs.store import RunStore
-from evenbeam.runs.usage import ProviderGuard, QuotaGuard
+from evenbeam.runs.usage import ProviderGuard
 
 from .models import LabReply
 
@@ -30,9 +35,6 @@ class LabProxyService:
     INSIDE: ClassVar[frozenset[str]] = frozenset(
         {"docs", "redoc", "openapi.json", "metrics"}
     )
-    # The lab says in its answer how many model calls the request cost.
-    CALLS: ClassVar[str] = "X-Evenbeam-Model-Calls"
-    TOKENS: ClassVar[str] = "X-Evenbeam-Model-Tokens"
     # Long lab calls: Prompt lab runs a prompt 5 times on a local model.
     TIMEOUT_S: ClassVar[float] = 900.0
     # Request headers that go to the lab.
@@ -45,7 +47,7 @@ class LabProxyService:
         urls: dict[str, str],
         store: RunStore,
         guard: ProviderGuard | None = None,
-        quota: QuotaGuard | None = None,
+        quota: QuotaService | None = None,
     ) -> None:
         self._database = database
         self._scope = ProjectScope(policy)
@@ -85,8 +87,8 @@ class LabProxyService:
         payload = self._json(headers, body)
         if payload is not None:
             await self._check(principal, project_id, payload)
-        if self.quota is not None and not safe:
-            await self.quota.check(principal, project_id)
+        cost = LabCost.NONE if safe else LabCost.of(lab, path, self._object(payload))
+        spender = Spender(project_id=project_id, user_id=principal.user_id)
         url = f"{base}/{path.lstrip('/')}" + (f"?{query}" if query else "")
         sent = {
             name: value
@@ -95,10 +97,17 @@ class LabProxyService:
         }
         # The lab keeps what it learns apart for each project.
         sent |= LabSpace.of(project_id)
+        held = await self._room(principal, spender, cost)
+        calls = tokens = 0
         try:
             response = await self._client.request(
                 method, url, headers=sent, content=body
             )
+            if not safe:
+                calls = LabClient.number(
+                    response, LabClient.CALLS, 1 if cost.calls else 0
+                )
+                tokens = LabClient.number(response, LabClient.TOKENS, 0)
         except httpx.HTTPError as error:
             logger.warning("lab %s does not answer: %r", lab, error)
             text = f"the {lab} lab does not answer. Try again in a minute"
@@ -107,23 +116,30 @@ class LabProxyService:
                 content=json.dumps({"detail": text}).encode(),
                 media_type="application/json",
             )
-        if self.quota is not None and not safe:
-            await self.quota.add(
-                project_id,
-                self._number(response, self.CALLS, 1),
-                self._number(response, self.TOKENS, 0),
-            )
+        finally:
+            if self.quota is not None:
+                await self.quota.ledger.settle(held, spender, calls, tokens)
         return LabReply(
             status=response.status_code,
             content=response.content,
             media_type=response.headers.get("content-type", "application/json"),
         )
 
+    async def _room(
+        self, principal: Principal, spender: Spender, cost: LabCalls
+    ) -> int | None:
+        """Room for the request in the limits of the day, else 429."""
+        if self.quota is None or cost.calls == 0:
+            return None
+        await self.quota.check(principal, spender.project_id)
+        try:
+            return await self.quota.ledger.hold(spender, cost.calls, cost.tokens)
+        except SpentError as error:
+            raise QuotaExceededError(str(error)) from error
+
     @staticmethod
-    def _number(response: httpx.Response, name: str, without: int) -> int:
-        """``without``: for an older lab that does not count its calls."""
-        text = response.headers.get(name, "")
-        return int(text) if text.isdecimal() else without
+    def _object(payload: Any) -> dict[str, Any] | None:
+        return payload if isinstance(payload, dict) else None
 
     async def close(self) -> None:
         await self._client.aclose()

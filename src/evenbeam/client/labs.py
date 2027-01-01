@@ -10,10 +10,15 @@ from typing import Any, ClassVar
 import httpx
 
 from .errors import LabCallError
+from .lab_cost import LabCost
 from .lab_space import LabSpace
+from .spending import Spending
 
 
 class LabClient:
+    # The lab says in its answer how many model calls the request cost.
+    CALLS: ClassVar[str] = "X-Evenbeam-Model-Calls"
+    TOKENS: ClassVar[str] = "X-Evenbeam-Model-Tokens"
     # lab -> (environment variable, default URL in the platform network)
     LABS: ClassVar[dict[str, tuple[str, str]]] = {
         "review": ("REVIEW_LAB_URL", "http://review-lab:8000"),
@@ -43,9 +48,29 @@ class LabClient:
         )
 
     async def post(self, lab: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        return await self._send(lab, path, json=body)
+        """One request. Its model calls count in the daily limits."""
+        spending = Spending.now()
+        cost = LabCost.of(lab, path, body)
+        if spending is None or cost.calls == 0:
+            return (await self._send(lab, path, json=body)).json()
+        spender, meter = spending
+        held = await meter.hold(spender, cost.calls, cost.tokens)
+        calls = tokens = 0
+        try:
+            response = await self._send(lab, path, json=body)
+            calls = self.number(response, self.CALLS, 1)
+            tokens = self.number(response, self.TOKENS, 0)
+            return response.json()
+        finally:
+            await meter.settle(held, spender, calls, tokens)
 
-    async def _send(self, lab: str, path: str, **content: Any) -> dict[str, Any]:
+    @staticmethod
+    def number(response: httpx.Response, name: str, without: int) -> int:
+        """``without``: for an older lab that does not count its calls."""
+        text = response.headers.get(name, "")
+        return int(text) if text.isdecimal() else without
+
+    async def _send(self, lab: str, path: str, **content: Any) -> httpx.Response:
         if lab not in self._urls:
             raise LabCallError(lab, path, "unknown lab")
         try:
@@ -58,13 +83,14 @@ class LabClient:
             raise LabCallError(
                 lab, path, f"HTTP {response.status_code}: {response.text[:500]}"
             )
-        return response.json()
+        return response
 
     async def upload(
         self, lab: str, path: str, filename: str, content: bytes
     ) -> dict[str, Any]:
         """Posts one file as multipart form field ``file``."""
-        return await self._send(lab, path, files={"file": (filename, content)})
+        sent = await self._send(lab, path, files={"file": (filename, content)})
+        return sent.json()
 
     async def close(self) -> None:
         await self._client.aclose()

@@ -138,41 +138,6 @@ class AnswerStore(AnswerLog):
         return dict(rows.tuples().all())
 
     @staticmethod
-    async def new_calls(session: AsyncSession, run_id: str) -> tuple[int, int]:
-        """The model calls and tokens of the answers that this run asked
-        itself, without those of the run that it continues."""
-        calls, tokens = await AnswerStore._calls(session, run_id)
-        old_calls, old_tokens = await AnswerStore.of_earlier(session, run_id)
-        return max(0, calls - old_calls), max(0, tokens - old_tokens)
-
-    @staticmethod
-    async def of_earlier(session: AsyncSession, run_id: str) -> tuple[int, int]:
-        """The calls and tokens that the run took over from the one before."""
-        earlier = await session.scalar(
-            select(RunRow.continue_from).where(RunRow.id == run_id)
-        )
-        return await AnswerStore._calls(session, earlier) if earlier else (0, 0)
-
-    @staticmethod
-    async def _calls(session: AsyncSession, run_id: str) -> tuple[int, int]:
-        rows = (
-            await session.scalars(
-                select(RunAnswerRow.row).where(RunAnswerRow.run_id == run_id)
-            )
-        ).all()
-        tokens = sum(
-            (row.get("prompt_tokens") or 0) + (row.get("completion_tokens") or 0)
-            for row in rows
-        )
-        return sum(AnswerStore._calls_of(row) for row in rows), tokens
-
-    @staticmethod
-    def _calls_of(row: dict[str, Any]) -> int:
-        """One, or for an agent with steps one for each model step."""
-        steps = row.get("steps") or []
-        return sum(step["kind"] == "model" for step in steps) if steps else 1
-
-    @staticmethod
     async def kept(session: AsyncSession, run_id: str | None) -> bool:
         """True when a later run can continue with the answers of this one."""
         if run_id is None:

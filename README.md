@@ -60,7 +60,7 @@ Try the UI with sample data in the [demo of evenbeam-ui](https://github.com/even
 | CI | The `evenbeam gate` CLI and a composite GitHub Action. Exit code 0 passes, 1 blocks, 2 is an error. |
 | Execution | Runs execute in the API process (development) or in Celery workers on Valkey (platform). A queue starts the runs within a limit for the stack and a limit for each project. A reaper closes runs whose worker stopped. |
 | Nightly check | Each night the production versions are checked again. A gate runs only when an input changed (model digest, suite, dataset, corpus, prompt) or the last gate is old. The report tells why each gate ran. |
-| Quotas | An admin can set a daily limit of model requests and tokens for each project. Over the limit, a new run, gate or lab call gets HTTP 429. |
+| Quotas | An admin can set daily limits for each project and daily tokens for each person. Over a limit, no model request goes out. An estimate tells the tokens and the cost before the work starts. |
 
 ## Role in Evenbeam
 
@@ -357,7 +357,9 @@ If a stopped worker sends its result after the reaper closed the run, the studio
 
 `GET /revalidation/preview` lists the versions that the next check will run, with the changes. An admin can start a check at once with `POST /revalidation/nights`.
 
-**Project quotas.** An admin sets the daily limits of a project with `PUT /admin/projects/{slug}/quota` (`requests_per_day`, `tokens_per_day`; `null` is no limit). A run adds its model calls and tokens when it ends; a lab call adds one request. When a limit is used, a new run, gate or lab call gets HTTP 429 (`quota_exceeded`), and the audit log gets `quota.exceeded`. The counts reset at 00:00 UTC.
+**Quotas.** An admin sets the daily limits of a project with `PUT /admin/projects/{slug}/quota` (`requests_per_day`, `tokens_per_day`), and the daily tokens of each person with `PUT /admin/person-tokens` (everybody) and `PUT /admin/person-tokens/{username}` (one person). `null` is no limit. Each model request counts at once. Before a request, the studio keeps room for the longest answer. When there is no room, it does not send the request: a new run, gate or lab call gets HTTP 429 (`quota_exceeded`), a run that works stops and keeps its answers, and the audit log gets `quota.exceeded`. The live address uses the limits of the project only. The counts reset at 00:00 UTC.
+
+**Estimates.** `POST /estimates?project=` tells the requests, the tokens and the cost of a gate, a run, a lab request or some questions before they start, and the tokens that are left today. The text of the questions and the length of earlier answers give the number. `most_tokens` is the number when each answer is as long as it can be.
 
 ## Upload checks
 

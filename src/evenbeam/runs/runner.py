@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timedelta
 
 from evenbeam.client.lab_space import LabSpace
+from evenbeam.client.spending import Spender, Spending, TokenMeter
 from evenbeam.engine import (
     FanOutObserver,
     NodeCatalog,
@@ -16,7 +17,6 @@ from evenbeam.engine import (
 )
 
 from .answers import AnswerStore
-from .budget import RunBudget
 from .events import BrokerObserver, RunEventBroker
 from .finisher import RunFinisher
 from .recorder import RunRecorder
@@ -30,8 +30,6 @@ class RunRunner:
     HEARTBEAT_S = 30.0
     # The executor looks this often if a person stopped the run.
     STOP_CHECK_S = 2.0
-    # The budget needs a look at each fifth stop check only.
-    BUDGET_EVERY = 5
     # A run that stops its worker each time must not do it for ever.
     MOST_LOST = 2
 
@@ -45,8 +43,8 @@ class RunRunner:
         # subscribers hear of it.
         self._observer = FanOutObserver([RunRecorder(store), BrokerObserver(broker)])
         self._finishers: list[RunFinisher] = []
-        # None: no daily limits (tests, dev).
-        self.budget: RunBudget | None = None
+        # None: nothing counts the model calls (tests, dev).
+        self.meter: TokenMeter | None = None
 
     def add_finisher(self, finisher: RunFinisher) -> None:
         self._finishers.append(finisher)
@@ -121,7 +119,11 @@ class RunRunner:
         record = await self._store.get(run_id)
         async with self._store.database.session() as session:
             project = await self._store.project_of(session, run_id)
+            started_by = await self._store.started_by(session, run_id)
         LabSpace.enter(project.id)
+        if self.meter is not None:
+            spender = Spender(project_id=project.id, user_id=started_by)
+            Spending.enter(spender, self.meter)
         answers = AnswerStore(self._store.database)
         executor = WorkflowExecutor(self._catalog, self._observer, answers)
         return await executor.execute(
@@ -131,16 +133,9 @@ class RunRunner:
     async def _watch(
         self, run_id: str, launch: datetime, work: asyncio.Task[RunResult]
     ) -> None:
-        """Cancel the work when the run no longer runs in this launch, and
-        end the run when its project used the limit of the day."""
-        look = 0
+        """Cancel the work when the run no longer runs in this launch."""
         while not work.done():
             try:
-                look += 1
-                if self.budget is not None and look % self.BUDGET_EVERY == 0:
-                    reason = await self.budget.used_up(run_id)
-                    if reason is not None:
-                        await self.stop(run_id, reason)
                 if not await self._store.is_running(run_id, launch):
                     work.cancel()
                     return

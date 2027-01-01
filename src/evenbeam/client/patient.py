@@ -5,7 +5,8 @@ from typing import ClassVar, Protocol
 
 import httpx
 
-from .errors import NotAskedError, StreamFailedError
+from .errors import NotAskedError, SpentError, StreamFailedError
+from .metered import MeteredChat
 from .models import ChatMessage, ChatReply
 
 
@@ -37,7 +38,7 @@ class PatientChat:
     FIRST_WAIT_S: ClassVar[float] = 1.0
 
     def __init__(self, client: ChatClient) -> None:
-        self._client = client
+        self._client = MeteredChat(client)
         self._stopped: NotAskedError | None = None
 
     async def chat(
@@ -52,6 +53,9 @@ class PatientChat:
                 raise self._stopped
             try:
                 return await self._client.chat(model, messages, temperature, max_tokens)
+            except SpentError as error:
+                self._stopped = error
+                raise
             except Exception as error:
                 if not self._nobody_asked(error):
                     raise

@@ -28,8 +28,6 @@ class QuotaGuard(Protocol):
 
     async def check(self, principal: Principal | None, project_id: int) -> None: ...
 
-    async def add(self, project_id: int, requests: int, tokens: int = 0) -> None: ...
-
 
 class UsageMeter:
     """Reads the node outputs that carry tokens.

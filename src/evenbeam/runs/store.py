@@ -62,6 +62,7 @@ class RunStore:
         workflow_version_id: int | None = None,
         continue_from: str | None = None,
         file_print: str | None = None,
+        started_by: int | None = None,
     ) -> None:
         """Insert the run and one pending row per node."""
         async with self._database.session() as session, session.begin():
@@ -77,6 +78,7 @@ class RunStore:
                     project_id=project_id,
                     continue_from=continue_from,
                     file_print=file_print,
+                    started_by=started_by,
                     nodes=[
                         NodeRunRow(
                             node_id=node.id,
@@ -87,6 +89,12 @@ class RunStore:
                     ],
                 )
             )
+
+    @staticmethod
+    async def started_by(session: AsyncSession, run_id: str) -> int | None:
+        return await session.scalar(
+            select(RunRow.started_by).where(RunRow.id == run_id)
+        )
 
     async def apply_event(self, event: RunEvent) -> None:
         """Keep node status current while the run is in progress."""
@@ -377,16 +385,6 @@ class RunStore:
         async with self._database.session() as session:
             rows = await session.execute(query.group_by(RunRow.project_id))
             return dict(rows.tuples().all())
-
-    @staticmethod
-    async def running_of(session: AsyncSession, project_id: int) -> list[str]:
-        rows = await session.scalars(
-            select(RunRow.id).where(
-                RunRow.project_id == project_id,
-                RunRow.status == RunStatus.RUNNING.value,
-            )
-        )
-        return list(rows)
 
     async def project_slugs(self, ids: set[int]) -> dict[int, str]:
         async with self._database.session() as session:

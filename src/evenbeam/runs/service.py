@@ -190,6 +190,7 @@ class RunService:
             request.workflow_version_id,
             continue_from,
             self._files.of(request.workflow),
+            principal.user_id if principal else None,
         )
         return run_id
 

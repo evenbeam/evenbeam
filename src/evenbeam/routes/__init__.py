@@ -5,6 +5,7 @@ from .archive import ArchiveRoutes
 from .assets import AssetRoutes
 from .auth import AuthRoutes
 from .catalog import CatalogRoutes
+from .estimates import EstimateRoutes
 from .fleet import FleetRoutes
 from .gates import GateRoutes
 from .imports import ImportRoutes
@@ -35,6 +36,7 @@ __all__ = [
     "AssetRoutes",
     "AuthRoutes",
     "CatalogRoutes",
+    "EstimateRoutes",
     "FleetRoutes",
     "GateRoutes",
     "ImportRoutes",

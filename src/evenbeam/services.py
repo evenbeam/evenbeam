@@ -27,6 +27,7 @@ from evenbeam.client.labs import LabClient
 from evenbeam.config.settings import StudioConfig
 from evenbeam.db import Database
 from evenbeam.engine import NodeCatalog
+from evenbeam.estimates import EstimateService
 from evenbeam.fleet import FleetService
 from evenbeam.gates import (
     GateEvidence,
@@ -141,12 +142,10 @@ class StudioServices:
             self.gate_settings,
             InputResolver(self.chat_client, self.suites),
         )
-        # After the gates: a run's verdict and its use are written before
-        # the next run starts.
-        self.quotas = QuotaService(self.database, self.policy, self.store)
+        self.quotas = QuotaService(self.database, self.policy)
         self.runs.quota = self.quotas
-        self.runner.add_finisher(self.quotas)
-        self.runner.budget = self.quotas
+        self.runner.meter = self.quotas.ledger
+        # After the gates: a verdict is written before the next run starts.
         self.runner.add_finisher(self.queue)
         self.own_suites = OwnSuiteService(
             self.database, self.policy, self.gate_settings.library
@@ -197,6 +196,15 @@ class StudioServices:
         self.registry.models = self.providers.model_names
         self.runs.pricing = self.providers
         self.runs.access = self.providers
+        self.estimates = EstimateService(
+            self.database,
+            self.policy,
+            self.catalog,
+            self.store,
+            self.gates,
+            self.providers,
+            self.quotas,
+        )
         self.trials = TrialService(
             self.database, self.policy, self.chat_client, self.providers, self.quotas
         )

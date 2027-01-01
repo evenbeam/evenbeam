@@ -11,10 +11,12 @@ from sqlalchemy import select
 from evenbeam.agents import RegistryService
 from evenbeam.assets.own_data import OwnData
 from evenbeam.auth import AccessPolicy, Principal
+from evenbeam.client.errors import SpentError
 from evenbeam.client.gateway import GatewayChatClient
+from evenbeam.client.spending import Spender, Spending
 from evenbeam.db import Database
 from evenbeam.db.tables import AgentVersionRow, GateRunRow, NodeRunRow
-from evenbeam.errors import ConflictError, NotFoundError
+from evenbeam.errors import ConflictError, NotFoundError, QuotaExceededError
 from evenbeam.judging import JudgedAnswer, JudgeSilentError, ModelJudge
 from evenbeam.nodes.payloads import Dataset, Prediction, Predictions
 from evenbeam.projects import ProjectScope
@@ -142,11 +144,13 @@ class JudgeAgreementService:
             raise NotFoundError(f"'{body.item_id}' is not an answer of the last gate")
         await self._providers.check(principal, project_id, {body.model})
         await self._quotas.check(principal, project_id)
+        spender = Spender(project_id=project_id, user_id=principal.user_id)
+        Spending.enter(spender, self._quotas.ledger)
         judge = ModelJudge(self.chat_client, body.model, body.question)
         try:
             verdict = await judge.verdict(JudgedAnswer(**sample.model_dump()))
+        except SpentError as error:
+            raise QuotaExceededError(str(error)) from error
         except JudgeSilentError as error:
             raise ConflictError(str(error)) from error
-        tokens = (verdict.prompt_tokens or 0) + (verdict.completion_tokens or 0)
-        await self._quotas.add(project_id, 1, tokens)
         return JudgeOpinion(item_id=body.item_id, good=verdict.good, text=verdict.text)

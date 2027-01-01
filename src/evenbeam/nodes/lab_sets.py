@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
+from evenbeam.client.errors import SpentError
 from evenbeam.client.labs import LabClient
 from evenbeam.engine import Node, NodeConfig, NodeSpec, Port, PortType, RunContext
 
@@ -131,6 +132,8 @@ class LabSetNode(Node):
             started = time.perf_counter()
             try:
                 row.output = await self.answer(model, prompt, item, context)
+            except SpentError:
+                raise
             except Exception as error:  # noqa: BLE001
                 row.error = f"{type(error).__name__}: {error}"
                 return row

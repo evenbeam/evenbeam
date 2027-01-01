@@ -8,9 +8,13 @@ project's daily limits and its provider rules apply.
 import httpx
 
 from evenbeam.auth import AccessPolicy, Principal
+from evenbeam.client.errors import SpentError
 from evenbeam.client.gateway import GatewayChatClient
+from evenbeam.client.metered import MeteredChat
 from evenbeam.client.models import ChatMessage, ChatReply
+from evenbeam.client.spending import Spender, Spending
 from evenbeam.db import Database
+from evenbeam.errors import QuotaExceededError
 from evenbeam.projects import ProjectScope
 from evenbeam.providers import ProviderService
 from evenbeam.quotas import QuotaService
@@ -46,9 +50,9 @@ class TrialService:
             project_id = row.id
         await self._providers.check(principal, project_id, {body.model})
         await self._quotas.check(principal, project_id)
+        spender = Spender(project_id=project_id, user_id=principal.user_id)
+        Spending.enter(spender, self._quotas.ledger)
         reply = await self._chat(body)
-        tokens = (reply.prompt_tokens or 0) + (reply.completion_tokens or 0)
-        await self._quotas.add(project_id, 1, tokens)
         return TrialAnswer(
             model=body.model,
             output=reply.output,
@@ -65,9 +69,11 @@ class TrialService:
         if body.system.strip():
             messages.insert(0, ChatMessage(role="system", content=body.system))
         try:
-            return await self.chat_client.chat(
+            return await MeteredChat(self.chat_client).chat(
                 body.model, messages, body.temperature, body.max_tokens
             )
+        except SpentError as error:
+            raise QuotaExceededError(str(error)) from error
         except httpx.HTTPStatusError as error:
             raise ModelCallError(self._reason(error.response)) from error
         except (httpx.HTTPError, OSError, ValueError, RuntimeError) as error:

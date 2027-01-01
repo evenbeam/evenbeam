@@ -5,6 +5,15 @@
 Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 
 ### Added
+- `POST /estimates`: the model requests, the tokens and the cost of a gate, a run, a
+  lab request or some questions, before they start. Nothing starts.
+- Daily tokens for each person, in all projects together (`/admin/person-tokens`). An
+  admin sets one number for everybody, and another number for one person.
+- Each model request counts at once, not at the end of the run. The limits hold for
+  every request: a request that does not fit in the tokens that are left is not sent.
+  A run that meets a limit stops and keeps its answers. The live address uses the
+  tokens of the project only.
+- A refused outside address can be asked again, and goes back to the admin.
 - The judge comparison gives 30 answers of the last gate, good and bad ones, and
   asks for Cohen's kappa of at least 0.6 beside 80% the same.
 - The time to load a cold local model is not in the latency of a gate, a run or a trial. The result gives it apart (`load_s`). A test that uses a lab loads the model before the first question. The live address includes it, because a caller waits for it.

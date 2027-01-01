@@ -1,6 +1,7 @@
 """Gate runs: a suite against one agent version, with an optional baseline."""
 
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from sqlalchemy import ColumnElement, Select, func, select
@@ -22,7 +23,7 @@ from evenbeam.db.tables import (
     RunRow,
     UserRow,
 )
-from evenbeam.engine import NodeRunStatus, RunResult, RunStatus
+from evenbeam.engine import NodeRunStatus, RunResult, RunStatus, Workflow
 from evenbeam.errors import (
     ConflictError,
     InvalidInputError,
@@ -33,6 +34,7 @@ from evenbeam.runs import AnswerStore, RunFinisher, RunRequest, RunRunner, RunSe
 
 from .changes import InputChanges
 from .first_live import FirstLiveCheck
+from .inputs import GateInputs
 from .models import (
     GateComparison,
     GateFilter,
@@ -48,7 +50,7 @@ from .models import (
 )
 from .resolver import InputResolver
 from .settings import GateSettingsService
-from .suites import SuiteCompiler, SuiteStore
+from .suites import SuiteStore
 from .summary import GateSummarizer
 
 logger = logging.getLogger(__name__)
@@ -106,35 +108,16 @@ class GateService(RunFinisher):
             trigger = (
                 GateTrigger.CI if principal.via == "api_key" else GateTrigger.MANUAL
             )
-        async with self._database.session() as session:
-            row = await self._scope.require(session, principal, project, "gate.run")
-            project_id, project_slug = row.id, row.slug
-            agent = await RegistryService.find_agent(session, row, agent_slug)
-            self._scope.check_open(f"agent '{agent_slug}'", agent.archived_at)
-            version = await RegistryService.find_version(session, agent, number)
-            baseline = await self._baseline(session, agent, version, request.baseline)
-            candidate_spec = VersionSpec.model_validate(version.spec)
-            suite = await self._settings.for_gate(
-                session, agent, request.suite, candidate_spec
-            )
-            baseline_spec = (
-                VersionSpec.model_validate(baseline.spec) if baseline else None
-            )
-            await self._settings.check_questions(
-                session, agent, suite, candidate_spec, baseline_spec
-            )
-            documents = await FlowDocuments.now(
-                session, project_id, candidate_spec.flow()
-            )
-            searched = dict(documents)
-            if baseline_spec is not None:
-                documents |= await FlowDocuments.now(
-                    session, project_id, baseline_spec.flow()
-                )
+        inputs = await self._inputs(
+            principal, project, agent_slug, number, request, "gate.run"
+        )
+        project_id, project_slug = inputs.project_id, inputs.project_slug
+        agent, version, baseline = inputs.agent, inputs.version, inputs.baseline
+        suite = inputs.suite
 
         suite_hash = self._suites.suite_hash(suite)
         resolved = await self.resolver.resolve(
-            candidate_spec, baseline_spec, suite, searched
+            inputs.candidate_spec, inputs.baseline_spec, suite, inputs.searched
         )
         resolved_hash = resolved.content_hash()
         if earlier is not None and (earlier.suite_hash, earlier.resolved_hash) != (
@@ -154,9 +137,7 @@ class GateService(RunFinisher):
         changes = await self._changes(version.id, suite.ref, suite_hash, resolved)
 
         candidate_ref = RegistryService.ref(project_slug, agent_slug, number)
-        workflow = SuiteCompiler(suite).compile(
-            candidate_ref, candidate_spec, baseline_spec, documents
-        )
+        workflow = inputs.workflow(candidate_ref)
         run_id = await self._runs.prepare(
             RunRequest(workflow=workflow),
             project_id,
@@ -209,6 +190,76 @@ class GateService(RunFinisher):
             return await self.get(principal, twin.id)
         await self._runs.launch(run_id)
         return record
+
+    async def _inputs(
+        self,
+        principal: Principal,
+        project: str | None,
+        agent_slug: str,
+        number: int,
+        request: GateRequest,
+        permission: str,
+    ) -> GateInputs:
+        async with self._database.session() as session:
+            row = await self._scope.require(session, principal, project, permission)
+            agent = await RegistryService.find_agent(session, row, agent_slug)
+            self._scope.check_open(f"agent '{agent_slug}'", agent.archived_at)
+            version = await RegistryService.find_version(session, agent, number)
+            baseline = await self._baseline(session, agent, version, request.baseline)
+            candidate_spec = VersionSpec.model_validate(version.spec)
+            suite = await self._settings.for_gate(
+                session, agent, request.suite, candidate_spec
+            )
+            baseline_spec = (
+                VersionSpec.model_validate(baseline.spec) if baseline else None
+            )
+            await self._settings.check_questions(
+                session, agent, suite, candidate_spec, baseline_spec
+            )
+            documents = await FlowDocuments.now(session, row.id, candidate_spec.flow())
+            searched = dict(documents)
+            if baseline_spec is not None:
+                documents |= await FlowDocuments.now(
+                    session, row.id, baseline_spec.flow()
+                )
+        return GateInputs(
+            project_id=row.id,
+            project_slug=row.slug,
+            agent=agent,
+            version=version,
+            baseline=baseline,
+            candidate_spec=candidate_spec,
+            baseline_spec=baseline_spec,
+            suite=suite,
+            documents=documents,
+            searched=searched,
+        )
+
+    async def workflow_of(
+        self,
+        principal: Principal,
+        project: str | None,
+        agent_slug: str,
+        number: int,
+        request: GateRequest,
+        model: str = "",
+    ) -> Workflow:
+        """The workflow that a gate would run, here with another ``model`` for
+        the candidate. It does not start."""
+        inputs = await self._inputs(
+            principal,
+            project,
+            agent_slug,
+            number,
+            request,
+            "agent.read",
+        )
+        if model:
+            spec = inputs.candidate_spec.model_copy(update={"model": model})
+            inputs = replace(inputs, candidate_spec=spec)
+        return inputs.workflow(
+            RegistryService.ref(inputs.project_slug, agent_slug, number)
+        )
 
     async def resume(self, principal: Principal, gate_id: int) -> GateRunRecord:
         """A new gate that uses the answers of one that stopped or broke, and
