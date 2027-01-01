@@ -268,7 +268,7 @@ class GateService(RunFinisher):
             row = await session.get(GateRunRow, gate_id)
             if row is None:
                 raise NotFoundError(f"gate run {gate_id} does not exist")
-            await self._require_read(session, principal, row)
+            await self._require(session, principal, row, "gate.run")
             if not await self._can_continue(session, row):
                 raise ConflictError(
                     "only a gate that stopped, with kept answers, can continue"
@@ -451,8 +451,17 @@ class GateService(RunFinisher):
     async def _require_read(
         self, session: AsyncSession, principal: Principal, row: GateRunRow
     ) -> None:
+        await self._require(session, principal, row, "gate.read")
+
+    async def _require(
+        self,
+        session: AsyncSession,
+        principal: Principal,
+        row: GateRunRow,
+        permission: str,
+    ) -> None:
         project = await self._project_of(session, row.agent_version_id)
-        await self._scope.check(session, principal, project, "gate.read")
+        await self._scope.check(session, principal, project, permission)
 
     async def get(self, principal: Principal, gate_id: int) -> GateRunRecord:
         async with self._database.session() as session:
