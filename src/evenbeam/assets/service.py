@@ -128,8 +128,6 @@ class AssetService:
     ) -> CheckedFile:
         """The checks of an upload, before the user gives it a name. Nothing
         is stored."""
-        async with self._database.session() as session:
-            await self._scope.require(session, principal, project_slug, "asset.write")
         return await self._checked(
             principal,
             kind,
@@ -152,7 +150,10 @@ class AssetService:
         project_slug: str | None,
         fields: list[str] | None,
     ) -> CheckedFile:
-        """An unsafe file leaves a line in the audit log."""
+        """The right comes first: nobody else makes the server read a file.
+        An unsafe file leaves a line in the audit log."""
+        async with self._database.session() as session:
+            await self._scope.require(session, principal, project_slug, "asset.write")
         try:
             return self._rules.check(
                 kind, filename, content, fields or self._required(suite)
