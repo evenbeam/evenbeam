@@ -641,6 +641,25 @@ class NoteRow(Base):
     solved_at: Mapped[datetime | None]
     # When the author changed the text; None: never.
     edited_at: Mapped[datetime | None]
+    # The first note of the talk; None: this one is the first.
+    answers_id: Mapped[int | None] = mapped_column(
+        ForeignKey("notes.id", ondelete="CASCADE"), index=True
+    )
+
+
+class NoteMentionRow(Base):
+    """A person that a note names with ``@username``."""
+
+    __tablename__ = "note_mentions"
+
+    note_id: Mapped[int] = mapped_column(
+        ForeignKey("notes.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    # None: still in the inbox of this person.
+    seen_at: Mapped[datetime | None]
 
 
 class ProviderProjectRow(Base):

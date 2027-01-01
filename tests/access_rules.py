@@ -29,6 +29,7 @@ class AccessRules:
             GET /archive  GET /workflows  GET /workflows/{workflow_id}
             GET /workflows/{workflow_id}/versions/{number}
             GET /live/{project}/{agent}/use  GET /notes
+            POST /notes/{note_id}/seen
             GET /projects/{project}/suites  GET /projects/{project}/suites/{name}
             GET /projects/{project}/suites/{name}/trial
             GET /projects/{project}/check-services

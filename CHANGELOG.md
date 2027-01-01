@@ -5,6 +5,7 @@
 Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 
 ### Added
+- Answers to a comment stay below it as one talk. A comment names a person with `@username`: the talk stays in the inbox of this person until they answer or have seen it. Only people who read the project can be named.
 - Tokens of each model: who used what today, by hour, and a daily limit for each person, for everybody together, for one person or for one project (`/admin/model-tokens`, `/projects/{slug}/model-tokens`). When the limit is used up the calls of this model stop. A trial in Studio can go on with another model, a gate never does.
 - A dataset knows what each field holds: text, one of a list, number, yes or no, date or JSON, with its rules. Evenbeam finds them in the rows. A new row that does not fit is refused, and a gate does not start on rows that do not fit.
 - `POST /estimates`: the model requests, the tokens and the cost of a gate, a run, a

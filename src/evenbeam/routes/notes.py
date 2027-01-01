@@ -26,6 +26,7 @@ class NoteRoutes:
             (self.NOTE, self.change, "PATCH", NoteRecord, 200),
             (self.NOTE, self.remove, "DELETE", None, 204),
             (self.NOTE + "/solve", self.solve, "POST", NoteRecord, 200),
+            (self.NOTE + "/seen", self.seen, "POST", None, 204),
         ):
             self.router.add_api_route(
                 path,
@@ -42,13 +43,20 @@ class NoteRoutes:
         target_kind: NoteTarget | None = None,
         target: str | None = None,
         open: bool = False,
+        for_me: bool = False,
     ) -> list[NoteRecord]:
         """The notes of ``?project=`` (``*``: every project you read), oldest
         first; ``target_kind`` and ``target`` narrow them to one agent,
         version, gate or dataset version; ``open=true``: notes that need an
-        answer and have none."""
+        answer and have none; ``for_me=true``: notes that name you, until you
+        answer or have seen them."""
         return await self._service.list(
-            await self._auth.principal(request), project, target_kind, target, open
+            await self._auth.principal(request),
+            project,
+            target_kind,
+            target,
+            open,
+            for_me,
         )
 
     async def add(
@@ -58,6 +66,10 @@ class NoteRoutes:
         return await self._service.add(
             await self._auth.principal(request), project, body
         )
+
+    async def seen(self, note_id: int, request: Request) -> None:
+        """Take a talk that names you out of your inbox."""
+        await self._service.seen(await self._auth.principal(request), note_id)
 
     async def change(
         self, note_id: int, body: NoteChange, request: Request

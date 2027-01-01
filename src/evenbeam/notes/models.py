@@ -30,6 +30,8 @@ class NoteCreate(BaseModel):
     body: NoteBody
     # Open in the inbox until somebody solves it.
     needs_answer: bool = False
+    # The note that this one answers. Its target is the same.
+    answers: int | None = None
 
 
 class NoteChange(BaseModel):
@@ -55,6 +57,10 @@ class NoteRecord(BaseModel):
     needs_answer: bool
     solved_by: str | None
     solved_at: datetime | None
+    # The first note of the talk; None: this one is the first.
+    answers: int | None
+    # The people that the note names.
+    mentions: list[str]
     # What the reader of this record may do with it.
     can_edit: bool
     can_delete: bool

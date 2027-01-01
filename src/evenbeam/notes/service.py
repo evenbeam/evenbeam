@@ -12,10 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from evenbeam.audit import AuditLog
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
-from evenbeam.db.tables import NoteRow, ProjectRow, UserRow
+from evenbeam.db.tables import NoteMentionRow, NoteRow, ProjectRow, UserRow
 from evenbeam.errors import ForbiddenError, NotFoundError
 from evenbeam.projects import ProjectScope
 
+from .mentions import NoteMentions
 from .models import NoteChange, NoteCreate, NoteRecord, NoteTarget
 from .targets import NoteTargets
 
@@ -37,9 +38,11 @@ class NoteService:
         target_kind: NoteTarget | None = None,
         target: str | None = None,
         open_only: bool = False,
+        for_me: bool = False,
     ) -> list[NoteRecord]:
         """The notes of the project (``*``: of every project that the user
-        reads), oldest first. ``open_only``: those that need an answer."""
+        reads), oldest first. ``open_only``: those that need an answer. ``for_me``: those that
+        name the reader, until the reader answers or has seen them."""
         async with self._database.session() as session:
             if project == ProjectScope.ALL:
                 ids = await self._scope.ids(session, principal, project)
@@ -62,6 +65,13 @@ class NoteService:
                 query = query.where(
                     NoteRow.needs_answer.is_(True), NoteRow.solved_at.is_(None)
                 )
+            if for_me:
+                query = query.join(
+                    NoteMentionRow, NoteMentionRow.note_id == NoteRow.id
+                ).where(
+                    NoteMentionRow.user_id == principal.user_id,
+                    NoteMentionRow.seen_at.is_(None),
+                )
             rows = (await session.execute(query)).tuples().all()
             return [
                 await self._record(session, principal, note, owner)
@@ -74,6 +84,7 @@ class NoteService:
         async with self._database.session() as session, session.begin():
             row = await self._scope.require(session, principal, project, self.WRITE)
             await NoteTargets.check(session, row.id, body.target_kind, body.target)
+            first = await self._first(session, row, body)
             note = NoteRow(
                 project_id=row.id,
                 target_kind=body.target_kind.value,
@@ -82,9 +93,13 @@ class NoteService:
                 body=body.body,
                 created_at=datetime.now(UTC),
                 needs_answer=body.needs_answer,
+                answers_id=first,
             )
             session.add(note)
             await session.flush()
+            await NoteMentions.write(session, note, row)
+            if first is not None:
+                await NoteMentions.seen(session, first, principal.user_id)
             self._audit(session, principal, note, "create")
             return await self._record(session, principal, note, row)
 
@@ -99,6 +114,7 @@ class NoteService:
             if change.body is not None and change.body != note.body:
                 note.body = change.body
                 note.edited_at = datetime.now(UTC)
+                await NoteMentions.write(session, note, project)
             if change.needs_answer is not None:
                 note.needs_answer = change.needs_answer
                 if not change.needs_answer:
@@ -117,6 +133,14 @@ class NoteService:
             self._audit(session, principal, note, "solve" if solved else "reopen")
             return await self._record(session, principal, note, project)
 
+    async def seen(self, principal: Principal, note_id: int) -> None:
+        """Take the talk out of the own inbox. A reader may do this too."""
+        async with self._database.session() as session, session.begin():
+            note, _ = await self._open(session, principal, note_id, self.READ)
+            await NoteMentions.seen(
+                session, note.answers_id or note.id, principal.user_id
+            )
+
     async def remove(self, principal: Principal, note_id: int) -> None:
         async with self._database.session() as session, session.begin():
             note, project = await self._open(session, principal, note_id)
@@ -127,8 +151,29 @@ class NoteService:
 
     # ----------------------------------------------------------- helpers
 
+    @staticmethod
+    async def _first(
+        session: AsyncSession, project: ProjectRow, body: NoteCreate
+    ) -> int | None:
+        """A talk has one level: an answer to an answer joins the same talk."""
+        if body.answers is None:
+            return None
+        note = await session.get(NoteRow, body.answers)
+        if (
+            note is None
+            or note.deleted_at is not None
+            or (note.project_id, note.target_kind, note.target)
+            != (project.id, body.target_kind.value, body.target)
+        ):
+            raise NotFoundError(f"note {body.answers} does not exist")
+        return note.answers_id or note.id
+
     async def _open(
-        self, session: AsyncSession, principal: Principal, note_id: int
+        self,
+        session: AsyncSession,
+        principal: Principal,
+        note_id: int,
+        permission: str = WRITE,
     ) -> tuple[NoteRow, ProjectRow]:
         note = await session.get(NoteRow, note_id)
         project = await session.get(ProjectRow, note.project_id) if note else None
@@ -140,7 +185,9 @@ class NoteService:
             or not self._scope.sees(principal, project, team)
         ):
             raise NotFoundError(f"note {note_id} does not exist")
-        await self._scope.check(session, principal, project, self.WRITE, write=True)
+        await self._scope.check(
+            session, principal, project, permission, write=permission == self.WRITE
+        )
         return note, project
 
     async def _can_delete(
@@ -194,6 +241,8 @@ class NoteService:
             needs_answer=note.needs_answer,
             solved_by=names[1],
             solved_at=note.solved_at,
+            answers=note.answers_id,
+            mentions=await NoteMentions.of(session, note.id),
             can_edit=open_project
             and may_delete
             and note.author_id == principal.user_id,

@@ -246,6 +246,7 @@ class AccessCalls:
                 json={"target_kind": "agent", "target": "triage", "body": "hello"}
             ),
             "PATCH /notes/{note_id}": Call(json={"body": "changed"}),
+            "POST /notes/{note_id}/seen": Call(),
             "POST /notes/{note_id}/solve": Call(json={"solved": True}),
             "GET /suites/{name}": Call(path={"name": "tickets"}),
             "PUT /projects/{project}/suites/{name}": Call(
