@@ -158,6 +158,22 @@ class TestGateSettings:
         assert dataset["status"] == "succeeded"
         assert len(dataset["outputs"]["dataset"]["items"]) == 73
 
+    def test_a_gate_does_not_start_on_a_row_that_does_not_fit(self, gates):
+        number = gates.version("good")
+        asset = self.upload(gates, Jsonl.tickets(73))
+        body = {"suite": "tickets", "dataset_version_id": self.version_id(gates, asset)}
+        gates.users["lead"].put(SETTINGS, json=body)
+        rule = {"name": "text", "max_length": 3}
+        saved = gates.admin.put(
+            f"/api/v1/assets/{asset['id']}/fields", json={"rules": [rule]}
+        )
+        assert saved.status_code == 200, saved.text
+
+        answer = gates.admin.post(f"{AGENT}/versions/{number}/gates", json={})
+
+        assert answer.status_code == 422
+        assert "golden@1 does not fit its fields: row 1" in answer.text
+
     @staticmethod
     def version_id(gates, asset: dict) -> int:
         return asset["latest"]["id"]

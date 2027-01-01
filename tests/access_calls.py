@@ -138,6 +138,8 @@ class AccessCalls:
                 json={"rows": [{"id": "r1", "text": "t", "label": "refund"}]}
             ),
             "PUT /assets/{asset_id}/official": Call(json={"version": 1}),
+            "PUT /assets/{asset_id}/fields": Call(json={"rules": []}),
+            "POST /assets/{asset_id}/fields/try": Call(json={"rules": []}),
             "POST /assets/{asset_id}/rows:append": Call(
                 json={"rows": [{"id": "r9", "text": "t", "label": "refund"}]}
             ),

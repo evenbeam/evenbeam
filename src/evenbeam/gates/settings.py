@@ -6,7 +6,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.agents import AgentPreparation, RegistryService, VersionSpec
-from evenbeam.assets import AssetRefs, MediaType, UploadRules, UploadStorage
+from evenbeam.assets import (
+    AssetRefs,
+    FieldCheck,
+    FieldRule,
+    MediaType,
+    UploadRules,
+    UploadStorage,
+)
 from evenbeam.audit import AuditLog
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
@@ -309,7 +316,15 @@ class GateSettingsService:
         chosen = await self._chosen(session, settings, agent)
         if chosen is None:
             return
-        check = QuestionCheck(suite, self._rows(chosen[0]))
+        version, asset = chosen
+        rows = self._rows(version)
+        rules = [FieldRule.model_validate(rule) for rule in asset.field_rules or []]
+        if misfit := FieldCheck(rules).problem(rows):
+            raise InvalidInputError(
+                f"{asset.name}@{version.number} does not fit its fields: {misfit}",
+                details=misfit.details,
+            )
+        check = QuestionCheck(suite, rows)
         fields = {
             name for spec in versions if spec for name in self._inputs(suite, spec)
         }

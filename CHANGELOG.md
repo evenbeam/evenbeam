@@ -5,6 +5,7 @@
 Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 
 ### Added
+- A dataset knows what each field holds: text, one of a list, number, yes or no, date or JSON, with its rules. Evenbeam finds them in the rows. A new row that does not fit is refused, and a gate does not start on rows that do not fit.
 - `POST /estimates`: the model requests, the tokens and the cost of a gate, a run, a
   lab request or some questions, before they start. Nothing starts.
 - Daily tokens for each person, in all projects together (`/admin/person-tokens`). An

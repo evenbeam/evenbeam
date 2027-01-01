@@ -29,6 +29,8 @@ from evenbeam.save_order import SaveOrder
 from evenbeam.uploads.audit import RejectedUploads
 
 from .checks import UploadRules
+from .field_models import DatasetFields, FieldRule, FieldRules
+from .fields import FieldCheck, FieldGuess
 from .models import (
     AppendRows,
     AssetDetail,
@@ -228,7 +230,7 @@ class AssetService:
     ) -> AssetVersionCreated:
         async with self._database.session() as session:
             asset, _ = await self._open(session, principal, asset_id, write=True)
-            kind = AssetKind(asset.kind)
+            kind, rules = AssetKind(asset.kind), self._field_rules(asset)
         try:
             checked = self._rules.check(
                 kind, filename, content, fields or self._required(suite)
@@ -245,6 +247,8 @@ class AssetService:
                     error,
                 )
             raise
+        if rules:
+            FieldCheck(rules).require(self._rules.parse_jsonl(checked.content))
         return await self._new_version(principal, asset_id, checked, note)
 
     async def add_rows(
@@ -255,7 +259,9 @@ class AssetService:
             asset, _ = await self._open(session, principal, asset_id, write=True)
             if asset.kind != AssetKind.DATASET.value:
                 raise InvalidInputError("only a dataset has rows")
+            rules = self._field_rules(asset)
         checked = self._rules.check_rows(body.rows, self._required(body.suite))
+        FieldCheck(rules).require(body.rows)
         return await self._new_version(
             principal, asset_id, checked, body.note, body.known_version
         )
@@ -282,8 +288,59 @@ class AssetService:
         )
         # Row numbers in an error count the new rows only.
         self._rules.check_rows(body.rows, list(latest.fields))
+        FieldCheck(self._field_rules(asset)).require(body.rows)
         checked = self._rules.check_rows(existing + body.rows)
         return await self._new_version(principal, asset_id, checked, body.note)
+
+    # ------------------------------------------------------------- fields
+
+    async def fields(
+        self, principal: Principal, asset_id: int, tried: FieldRules | None = None
+    ) -> DatasetFields:
+        """The rules of a dataset and how the newest rows fit them.
+        ``tried``: other rules, before somebody saves them."""
+        async with self._database.session() as session:
+            asset, _ = await self._open(session, principal, asset_id)
+            rows = await self._newest_rows(session, asset)
+        saved = self._field_rules(asset)
+        rules = tried.rules if tried else saved or FieldGuess.of(rows)
+        return FieldCheck(rules).report(rows, saved=asset.field_rules is not None)
+
+    async def set_fields(
+        self, principal: Principal, asset_id: int, body: FieldRules
+    ) -> DatasetFields:
+        """Later rows must fit. Rows that do not fit now stay, and a gate does
+        not start on them. Audit: asset.fields."""
+        async with self._database.session() as session, session.begin():
+            asset, _ = await self._open(session, principal, asset_id, write=True)
+            rows = await self._newest_rows(session, asset)
+            asset.field_rules = [rule.model_dump(mode="json") for rule in body.rules]
+            AuditLog.add(
+                session,
+                principal.user_id,
+                "asset.fields",
+                f"{asset.kind}:{asset.name}",
+                detail={"fields": [rule.name for rule in body.rules]},
+                project_id=asset.project_id,
+            )
+        return FieldCheck(body.rules).report(rows)
+
+    async def _newest_rows(
+        self, session: AsyncSession, asset: AssetRow
+    ) -> list[dict[str, Any]]:
+        if asset.kind != AssetKind.DATASET.value:
+            raise InvalidInputError("only a dataset has fields")
+        sha = await session.scalar(
+            select(AssetVersionRow.sha256)
+            .where(AssetVersionRow.asset_id == asset.id)
+            .order_by(AssetVersionRow.number.desc())
+            .limit(1)
+        )
+        return self._rules.parse_jsonl(self._storage.read(sha, MediaType.JSONL))
+
+    @staticmethod
+    def _field_rules(asset: AssetRow) -> list[FieldRule]:
+        return [FieldRule.model_validate(rule) for rule in asset.field_rules or []]
 
     async def rows(
         self, principal: Principal, asset_id: int, number: int, offset: int, limit: int

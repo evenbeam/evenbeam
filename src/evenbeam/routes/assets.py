@@ -12,6 +12,8 @@ from evenbeam.assets import (
     AssetRecord,
     AssetRows,
     AssetVersionCreated,
+    DatasetFields,
+    FieldRules,
     OfficialMark,
     RowsVersion,
 )
@@ -46,6 +48,9 @@ class AssetRoutes:
             ("/{asset_id}", self.get_asset, "GET", AssetDetail, 200),
             ("/{asset_id}/versions", self.add_file, "POST", AssetVersionCreated, 201),
             ("/{asset_id}/rows", self.add_rows, "POST", AssetVersionCreated, 201),
+            ("/{asset_id}/fields", self.fields, "GET", DatasetFields, 200),
+            ("/{asset_id}/fields", self.set_fields, "PUT", DatasetFields, 200),
+            ("/{asset_id}/fields/try", self.try_fields, "POST", DatasetFields, 200),
             ("/{asset_id}/official", self.mark_official, "PUT", AssetDetail, 200),
             (
                 "/{asset_id}/rows:append",
@@ -199,6 +204,28 @@ class AssetRoutes:
     ) -> AssetVersionCreated:
         """A new dataset version from rows: a golden set edited in the UI."""
         return await self._service.add_rows(
+            await self._auth.principal(request), asset_id, body
+        )
+
+    async def fields(self, asset_id: int, request: Request) -> DatasetFields:
+        """What each field holds, and how many rows fit. Before somebody
+        saves rules, these are found in the rows."""
+        return await self._service.fields(await self._auth.principal(request), asset_id)
+
+    async def try_fields(
+        self, asset_id: int, body: FieldRules, request: Request
+    ) -> DatasetFields:
+        """How many rows would fit other rules. Nothing is saved."""
+        return await self._service.fields(
+            await self._auth.principal(request), asset_id, body
+        )
+
+    async def set_fields(
+        self, asset_id: int, body: FieldRules, request: Request
+    ) -> DatasetFields:
+        """New rows must then fit, and a gate does not start on rows that do
+        not fit."""
+        return await self._service.set_fields(
             await self._auth.principal(request), asset_id, body
         )
 

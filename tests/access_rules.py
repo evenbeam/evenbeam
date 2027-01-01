@@ -15,6 +15,7 @@ class AccessRules:
             GET /agents/{agent}/datasets  GET /gates  GET /gates/compare
             GET /gates/{gate_id}  GET /fleet  GET /revalidation/preview
             POST /estimates  GET /assets  GET /assets/{asset_id}
+            GET /assets/{asset_id}/fields  POST /assets/{asset_id}/fields/try
             GET /assets/{asset_id}/versions/{number}/file
             GET /assets/{asset_id}/versions/{number}/rows
             POST /assets/{asset_id}/versions/{number}/text
@@ -39,6 +40,7 @@ class AccessRules:
             POST /gates/{gate_id}/continue  POST /assets  POST /assets/check
             POST /assets/{asset_id}/versions  POST /assets/{asset_id}/rows
             POST /assets/{asset_id}/rows:append  POST /imports
+            PUT /assets/{asset_id}/fields
             PUT /imports/{import_id}/mapping  POST /imports/{import_id}/accept
             PATCH /candidates/{candidate_id}  PUT /asset-names
             POST /runs/{run_id}/stop  POST /runs/{run_id}/pause

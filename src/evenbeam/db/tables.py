@@ -422,6 +422,8 @@ class AssetRow(Base):
     official_version_id: Mapped[int | None] = mapped_column(
         ForeignKey("asset_versions.id", ondelete="SET NULL", use_alter=True)
     )
+    # What each field of a dataset may hold; None: nobody said it yet.
+    field_rules: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
 
 
 class AssetVersionRow(Base):
