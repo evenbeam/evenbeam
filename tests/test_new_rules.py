@@ -56,7 +56,6 @@ class TestSaveOrder:
         SaveOrder.check(latest=4, known=known)
 
 
-
 class TestPersonalData:
     @pytest.mark.parametrize(
         ("text", "kind"),

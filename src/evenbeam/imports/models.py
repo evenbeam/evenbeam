@@ -126,6 +126,34 @@ class CandidateRecord(BaseModel):
     reviewed_at: datetime | None
 
 
+class RowPlace(BaseModel):
+    """The dataset version that took a record."""
+
+    dataset_id: int
+    name: str
+    number: int
+
+
+class ImportedRecord(CandidateRecord):
+    place: RowPlace | None = None
+
+
+class RecordSearch(BaseModel):
+    """Which records to read. The text is from users: it is never in an address."""
+
+    status: CandidateStatus | None = None
+    search: str = Field(default="", max_length=200)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=25, ge=1, le=200)
+
+
+class ImportedRecords(BaseModel):
+    """One page of the records of an import."""
+
+    total: int
+    records: list[ImportedRecord]
+
+
 class CandidateUpdate(BaseModel):
     """New fields of a pending candidate, or its rejection (or undo)."""
 

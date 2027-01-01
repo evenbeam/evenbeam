@@ -13,8 +13,10 @@ from evenbeam.imports import (
     CandidateUpdate,
     FieldMapping,
     ImportDetail,
+    ImportedRecords,
     ImportMapped,
     ImportRecord,
+    RecordSearch,
     TraceFormat,
 )
 from evenbeam.imports.service import TraceImportService
@@ -38,6 +40,13 @@ class ImportRoutes:
                 self.candidates,
                 "GET",
                 list[CandidateRecord],
+                200,
+            ),
+            (
+                "/imports/{import_id}/records",
+                self.records,
+                "POST",
+                ImportedRecords,
                 200,
             ),
             ("/imports/{import_id}/accept", self.accept, "POST", AcceptResult, 201),
@@ -98,6 +107,15 @@ class ImportRoutes:
     ) -> list[CandidateRecord]:
         return await self._service.candidates(
             await self._auth.principal(request), import_id, status, offset, limit
+        )
+
+    async def records(
+        self, import_id: int, body: RecordSearch, request: Request
+    ) -> ImportedRecords:
+        """One page of the records of an import, also the ones that are in a
+        dataset or rejected. ``search`` looks in the trace id and the fields."""
+        return await self._service.records(
+            await self._auth.principal(request), import_id, body
         )
 
     async def update(

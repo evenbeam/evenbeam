@@ -61,8 +61,9 @@ class TestRename:
         assert self.rename(team, asset, "mine", "burak").status_code == 404
 
     def test_a_corpus_that_a_version_reads_keeps_its_name(self, team: Team) -> None:
-        used, free = self.upload(team, "rules", "corpus"), self.upload(
-            team, "faq", "corpus"
+        used, free = (
+            self.upload(team, "rules", "corpus"),
+            self.upload(team, "faq", "corpus"),
         )
         spec = {
             "model": "llama3.2:3b",

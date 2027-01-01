@@ -24,6 +24,7 @@ from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
 from evenbeam.db.tables import (
     AssetRow,
+    AssetVersionRow,
     CandidateRow,
     ProjectRow,
     TraceImportRow,
@@ -49,8 +50,12 @@ from .models import (
     CandidateUpdate,
     FieldMapping,
     ImportDetail,
+    ImportedRecord,
+    ImportedRecords,
     ImportMapped,
     ImportRecord,
+    RecordSearch,
+    RowPlace,
     TraceFormat,
     TraceReadReport,
     TraceRecord,
@@ -232,6 +237,62 @@ class TraceImportService:
             )
             names = await self._usernames(session, {r.reviewed_by for r in rows})
         return [self._candidate(row, names) for row in rows]
+
+    async def records(
+        self,
+        principal: Principal,
+        import_id: int,
+        wanted: RecordSearch,
+    ) -> ImportedRecords:
+        """One page of the records, with the dataset that took each one."""
+        async with self._database.session() as session:
+            await self._open(session, principal, import_id)
+            query = select(CandidateRow).where(CandidateRow.import_id == import_id)
+            if wanted.status is not None:
+                query = query.where(CandidateRow.status == wanted.status.value)
+            rows = list(await session.scalars(query.order_by(CandidateRow.id)))
+            text = self._plain(wanted.search.strip())
+            # The database keeps letters such as "ş" escaped: compare here.
+            found = [row for row in rows if text in self._text(row)]
+            page = found[wanted.offset : wanted.offset + wanted.limit]
+            names = await self._usernames(session, {r.reviewed_by for r in page})
+            places = await self._places(session, {r.dataset_version_id for r in page})
+        return ImportedRecords(
+            total=len(found),
+            records=[
+                ImportedRecord(
+                    **self._candidate(row, names).model_dump(),
+                    place=places.get(row.dataset_version_id),
+                )
+                for row in page
+            ],
+        )
+
+    @classmethod
+    def _text(cls, row: CandidateRow) -> str:
+        values = json.dumps(list(row.fields.values()), ensure_ascii=False)
+        return cls._plain(f"{row.trace_id} {values}")
+
+    @staticmethod
+    def _plain(text: str) -> str:
+        """Lower case, where "İ", "I" and "ı" are all "i"."""
+        return text.casefold().replace("\u0307", "").replace("ı", "i")
+
+    @staticmethod
+    async def _places(
+        session: AsyncSession, ids: set[int | None]
+    ) -> dict[int | None, RowPlace]:
+        rows = await session.execute(
+            select(AssetVersionRow, AssetRow.name)
+            .join(AssetRow, AssetRow.id == AssetVersionRow.asset_id)
+            .where(AssetVersionRow.id.in_([i for i in ids if i is not None]))
+        )
+        return {
+            version.id: RowPlace(
+                dataset_id=version.asset_id, name=name, number=version.number
+            )
+            for version, name in rows.tuples()
+        }
 
     async def update(
         self, principal: Principal, candidate_id: int, body: CandidateUpdate
