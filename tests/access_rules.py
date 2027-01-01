@@ -118,7 +118,7 @@ class AccessRules:
     """
     # Rules of their own, each with its own test.
     OTHER = """
-        GET /audit  POST /projects  GET /projects/{slug}  GET /teams/{team}/messages
+        GET /audit  GET /audit/alerts  POST /projects  GET /projects/{slug}  GET /teams/{team}/messages
         GET /revalidation/nights/{night_id}
         GET /labs/{lab}/{path:path}  POST /labs/{lab}/{path:path}
         PUT /labs/{lab}/{path:path}  DELETE /labs/{lab}/{path:path}

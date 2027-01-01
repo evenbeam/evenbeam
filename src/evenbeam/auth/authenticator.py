@@ -1,16 +1,13 @@
 """Finds the principal of a request: bearer API key or session cookie."""
 
-from datetime import UTC, datetime, timedelta
-
 from fastapi import Request, Response
 
 from evenbeam.errors import (
-    ConfirmError,
     CsrfError,
-    ForbiddenError,
     UnauthenticatedError,
 )
 
+from .confirmation import Confirmation
 from .credentials import Tokens
 from .models import Principal, SessionGrant
 from .service import AuthService
@@ -27,7 +24,6 @@ class Authenticator:
     SESSION_COOKIE = "studio_session"
     CSRF_COOKIE = "studio_csrf"
     CSRF_HEADER = "X-CSRF-Token"
-    CONFIRMED_FOR = timedelta(minutes=15)
     SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
     def __init__(self, service: AuthService, secure_cookies: bool) -> None:
@@ -35,6 +31,12 @@ class Authenticator:
         self._secure = secure_cookies
 
     async def principal(self, request: Request) -> Principal:
+        principal = await self._principal(request)
+        # For the audit entry of a refused request.
+        request.state.principal = principal
+        return principal
+
+    async def _principal(self, request: Request) -> Principal:
         header = request.headers.get("authorization", "")
         scheme, _, credential = header.partition(" ")
         if scheme.lower() == "bearer" and credential.strip():
@@ -51,16 +53,9 @@ class Authenticator:
         return principal
 
     async def confirmed(self, request: Request) -> Principal:
-        """For an action that is hard to undo or gives access: a person in
-        the browser who typed the password a short time ago. Not a key."""
+        """For an action that is hard to undo or gives access."""
         principal = await self.principal(request)
-        if principal.via != "session":
-            raise ForbiddenError("an API key cannot do this. Sign in")
-        typed = principal.confirmed_at
-        if typed is not None and typed.tzinfo is None:
-            typed = typed.replace(tzinfo=UTC)
-        if typed is None or datetime.now(UTC) - typed > self.CONFIRMED_FOR:
-            raise ConfirmError()
+        Confirmation.require(principal)
         return principal
 
     def set_cookies(self, response: Response, grant: SessionGrant) -> None:

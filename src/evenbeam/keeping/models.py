@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from evenbeam.archive import ArchiveKind
 
@@ -32,9 +32,17 @@ class KeepingSettings(BaseModel):
 class KeepingChange(BaseModel):
     archived_days: int = Field(ge=0, le=3650)
     run_days: int = Field(ge=0, le=3650)
-    # Who did what must stay long enough to look into an event.
+    # Who did what must stay long enough to look into an event; the database
+    # refuses to delete a younger entry too.
     audit_days: int = Field(ge=0, le=3650)
     reason: str = Field(default="", max_length=500)
+
+    @field_validator("audit_days")
+    @classmethod
+    def _a_month_at_least(cls, days: int) -> int:
+        if 0 < days < 31:
+            raise ValueError("the audit log stays 31 days or more; 0: for ever")
+        return days
 
 
 class RemoveThing(BaseModel):

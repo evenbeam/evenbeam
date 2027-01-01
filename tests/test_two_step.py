@@ -180,10 +180,10 @@ class TestPasswordAgain:
         admin = studio[0]
         assert admin.post("/api/v1/me/api-keys", json=self.KEY).status_code == 201
         self.age_sessions(studio)
-        keeping = {"archived_days": 1, "run_days": 1, "audit_days": 1}
+        keeping = {"archived_days": 1, "run_days": 1, "audit_days": 365}
         for method, path, body in (
             ("POST", "/me/api-keys", self.KEY),
-            ("POST", "/users", {"username": "x", "password": PASSWORD}),
+            ("POST", "/users", {"username": "someone", "password": PASSWORD}),
             ("PATCH", "/users/admin", {"is_auditor": True}),
             ("PUT", "/admin/keeping", keeping),
             ("POST", "/archive/delete", {"kind": "asset", "key": "1"}),
@@ -204,5 +204,5 @@ class TestPasswordAgain:
         key = studio[0].post("/api/v1/me/api-keys", json=self.KEY).json()["key"]
         client = TestClient(studio[0].app, headers={"Authorization": f"Bearer {key}"})
         assert client.get("/api/v1/users").status_code == 200
-        body = {"username": "x", "password": PASSWORD}
+        body = {"username": "someone", "password": PASSWORD}
         assert client.post("/api/v1/users", json=body).status_code == 403

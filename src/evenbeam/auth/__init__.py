@@ -2,6 +2,7 @@
 
 from .accounts import AccountService
 from .authenticator import Authenticator
+from .confirmation import Confirmation
 from .credentials import Passwords, Tokens
 from .links import PasswordLinkService
 from .models import (
@@ -43,6 +44,7 @@ __all__ = [
     "ApiKeyRecord",
     "AuthService",
     "Authenticator",
+    "Confirmation",
     "LinkToken",
     "LoginRequest",
     "LoginThrottle",

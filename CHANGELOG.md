@@ -13,6 +13,9 @@ Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
   every request: a request that does not fit in the tokens that are left is not sent.
   A run that meets a limit stops and keeps its answers. The live address uses the
   tokens of the project only.
+- An audit entry cannot change or go in its first 30 days: the database refuses it. A
+  refused request (403) is in the log. `GET /audit/alerts` names what to look at: many
+  failed sign-ins, a new way out, new rights.
 - Two-step sign-in with an authenticator app (`/me/two-step`), with ten recovery codes.
   An admin can ask it of every admin: without it the admin rights wait.
 - Actions that give access or cannot be undone ask for the password again after 15

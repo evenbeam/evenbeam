@@ -26,7 +26,7 @@ from evenbeam.config.settings import StudioConfig
 from evenbeam.database_errors import DatabaseErrors
 from evenbeam.db import Migrator, Sealer
 from evenbeam.engine import NodeCatalog
-from evenbeam.errors import StudioError
+from evenbeam.errors import ForbiddenError, StudioError
 from evenbeam.hardening import BodyLimit, SafeHeaders
 from evenbeam.routes import (
     AdminRoutes,
@@ -128,6 +128,7 @@ class StudioApp(StudioServices):
                 self.password_links,
                 self.two_step,
                 self.audit,
+                self.alerts,
                 self.authenticator,
                 self.policy,
             ),
@@ -224,9 +225,15 @@ class StudioApp(StudioServices):
         except SQLAlchemyError:
             logger.exception("rows of an earlier release are not encrypted yet")
 
-    @staticmethod
-    async def _studio_error(_: Request, exc: Exception) -> JSONResponse:
+    async def _studio_error(self, request: Request, exc: Exception) -> JSONResponse:
         assert isinstance(exc, StudioError)
+        if isinstance(exc, ForbiddenError):
+            who = getattr(request.state, "principal", None)
+            route = request.scope.get("route")
+            if who is not None and route is not None:
+                await self.refused.record(
+                    who.user_id, f"{request.method} {route.path}", who.via
+                )
         return JSONResponse(
             status_code=exc.status, content=exc.to_body(), headers=exc.headers
         )

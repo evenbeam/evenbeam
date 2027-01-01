@@ -4,6 +4,8 @@ from fastapi import APIRouter, Query, Request
 from pydantic import AwareDatetime
 
 from evenbeam.audit import AuditEntry, AuditLog
+from evenbeam.audit.alerts import SecurityAlerts
+from evenbeam.audit.models import SecurityAlert
 from evenbeam.auth import (
     AccessPolicy,
     AccountService,
@@ -27,6 +29,7 @@ class AdminRoutes:
         links: PasswordLinkService,
         two_step: TwoStepService,
         audit: AuditLog,
+        alerts: SecurityAlerts,
         authenticator: Authenticator,
         policy: AccessPolicy,
     ) -> None:
@@ -35,6 +38,7 @@ class AdminRoutes:
         self._links = links
         self._two_step = two_step
         self._audit = audit
+        self._alerts = alerts
         self._auth = authenticator
         self._policy = policy
         self.router = APIRouter(prefix="/api/v1", tags=["admin"])
@@ -72,6 +76,12 @@ class AdminRoutes:
             self.two_step_off,
             methods=["POST"],
             status_code=204,
+        )
+        self.router.add_api_route(
+            "/audit/alerts",
+            self.list_alerts,
+            methods=["GET"],
+            response_model=list[SecurityAlert],
         )
         self.router.add_api_route(
             "/audit", self.list_audit, methods=["GET"], response_model=list[AuditEntry]
@@ -126,6 +136,10 @@ class AdminRoutes:
         principal = await self._auth.confirmed(request)
         self._policy.require(principal, "user.manage")
         await self._two_step.remove(principal, username)
+
+    async def list_alerts(self, request: Request) -> list[SecurityAlert]:
+        """What to look at in the audit log of the last seven days."""
+        return await self._alerts.recent(await self._auth.principal(request))
 
     async def list_audit(
         self,

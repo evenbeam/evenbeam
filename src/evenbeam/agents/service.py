@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from evenbeam.assets.own_data import OwnData
 from evenbeam.assets.refs import AssetRefs
 from evenbeam.audit import AuditLog
-from evenbeam.auth import AccessPolicy, Principal, Role
+from evenbeam.auth import AccessPolicy, Confirmation, Principal, Role
 from evenbeam.db import Database
 from evenbeam.db.personal import PersonalProject
 from evenbeam.db.tables import (
@@ -693,6 +693,7 @@ class RegistryService:
             raise ForbiddenError(
                 f"{ref}: {missing}. Production needs a PASS of the agent's own gate"
             )
+        Confirmation.require(principal)
         if not change.reason.strip():
             raise ConflictError(f"{ref}: a gate override needs a reason")
         return True

@@ -172,7 +172,7 @@ class TestNight:
 
     def test_what_is_in_use_stays(self, world: World) -> None:
         world.upload("dataset", "golden", b'{"text": "a"}\n')
-        assert world.night(3000).archived == 0
+        assert world.night(200).archived == 0
         assert world.count(AssetVersionRow) == 1
         assert len(list(world.files.glob("*.jsonl"))) == 1
 
@@ -231,18 +231,24 @@ class TestNight:
         assert world.count(RunRow) == 2
 
     def test_the_audit_log_goes_after_a_year(self, world: World) -> None:
-        before = world.count(AuditRow)
-        assert world.night(364).audit == 0
-        assert world.night(366).audit == before
-        # The pass itself is in the log.
-        assert world.count(AuditRow) == 1
+        now = datetime.now(UTC)
+        for days in (364, 366, 1000):
+            world.put_row(
+                AuditRow(
+                    at=now - timedelta(days=days), action="old", target="t", detail={}
+                )
+            )
+        assert world.night().audit == 2
+        log = world.admin.get("/api/v1/audit").json()
+        assert sum(entry["action"] == "old" for entry in log) == 1
+        assert log[0]["action"] == "keeping.night"
 
     def test_zero_days_keep_for_ever(self, world: World) -> None:
         world.archive("asset", world.upload("dataset", "golden", b'{"a": 1}\n'))
         world.run("old")
         body = dict.fromkeys(TIMES, 0)
         assert world.admin.put("/api/v1/admin/keeping", json=body).status_code == 200
-        assert world.night(4000).model_dump() == dict.fromkeys(
+        assert world.night(400).model_dump() == dict.fromkeys(
             ("archived", "runs", "audit", "files"), 0
         )
         assert world["lena"].get("/api/v1/archive").json()[0]["deleted_on"] is None

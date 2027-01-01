@@ -12,6 +12,8 @@ from evenbeam.assets import UploadStorage
 from evenbeam.assets.agent_datasets import AgentDatasetService
 from evenbeam.assets.service import AssetService
 from evenbeam.audit import AuditLog
+from evenbeam.audit.alerts import SecurityAlerts
+from evenbeam.audit.refused import RefusedRequests
 from evenbeam.auth import (
     AccessPolicy,
     AccountService,
@@ -95,6 +97,7 @@ class StudioServices:
         self.catalog = catalog or StudioCatalog.build(resources)
         self.database = Database(self.config.database_url, self.box)
         self.audit = AuditLog(self.database)
+        self.refused = RefusedRequests(self.audit)
         passwords = Passwords()
         throttle = self.throttle = LoginThrottle(self._attempts())
         self.auth = AuthService(self.database, self.audit, passwords, throttle)
@@ -102,6 +105,7 @@ class StudioServices:
         self.two_step = TwoStepService(self.database, passwords, throttle)
         self.password_links = PasswordLinkService(self.database, passwords, throttle)
         self.policy = AccessPolicy.load()
+        self.alerts = SecurityAlerts(self.database, self.policy, self.audit)
         self.outbound = OutboundService(self.database, self.policy, self.chat_client)
         self.check_services = ServiceDirectory(
             self.database, self.policy, self.outbound, self.box
