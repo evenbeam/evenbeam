@@ -114,7 +114,7 @@ class AccountService:
                 f"user:{username}",
                 detail={"via": "command line"},
             )
-        self._throttle.forget(username)
+        await self._throttle.forget(username)
 
     async def change_profile(
         self, principal: Principal, change: ProfileUpdate
@@ -152,7 +152,7 @@ class AccountService:
         session of ``token`` stays."""
         if principal.via != "session" or token is None:
             raise ForbiddenError("sign in with the browser to change a password")
-        self._throttle.check(address, principal.username)
+        attempt = await self._throttle.enter(address, principal.username)
         async with self._database.session() as session, session.begin():
             user = await self._find(session, principal.username)
             valid = self._passwords.verify(user.password_hash, change.current)
@@ -164,9 +164,8 @@ class AccountService:
                     session, user.id, "user.password_change", f"user:{user.username}"
                 )
         if not valid:
-            self._throttle.failed(address, principal.username)
             raise InvalidInputError("the current password is wrong")
-        self._throttle.succeeded(address, principal.username)
+        await self._throttle.succeeded(address, principal.username, attempt)
 
     # ------------------------------------------------------------ helpers
 

@@ -103,7 +103,7 @@ class AuthService:
     # ---------------------------------------------------------- sessions
 
     async def login(self, username: str, password: str, address: str) -> SessionGrant:
-        self._throttle.check(address, username)
+        attempt = await self._throttle.enter(address, username)
         async with self._database.session() as session, session.begin():
             user = await session.scalar(
                 select(UserRow).where(UserRow.username == username)
@@ -114,7 +114,6 @@ class AuthService:
             if user is None or not valid or not user.is_active:
                 # Recorded in this transaction, which commits: the error is
                 # raised after the block.
-                self._throttle.failed(address, username)
                 AuditLog.add(
                     session,
                     None,
@@ -127,7 +126,7 @@ class AuthService:
                 grant = await self._start_session(session, user, password, address)
         if grant is None:
             raise UnauthenticatedError("wrong username or password")
-        self._throttle.succeeded(address, username)
+        await self._throttle.succeeded(address, username, attempt)
         return grant
 
     async def _start_session(

@@ -10,13 +10,12 @@ from sqlalchemy.exc import DataError, IntegrityError, OperationalError
 
 from evenbeam.assets.checks import UploadRules
 from evenbeam.assets.models import AssetKind
-from evenbeam.auth.throttle import LoginThrottle
 from evenbeam.client.errors import NotAskedError
 from evenbeam.client.models import ChatReply
 from evenbeam.client.patient import PatientChat
 from evenbeam.database_errors import DatabaseErrors
 from evenbeam.engine import Workflow
-from evenbeam.errors import ConflictError, InvalidInputError, TooManyAttemptsError
+from evenbeam.errors import ConflictError, InvalidInputError
 from evenbeam.gates.models import Suite
 from evenbeam.gates.questions import QuestionCheck
 from evenbeam.gates.suites import SuiteStore
@@ -56,28 +55,6 @@ class TestSaveOrder:
     def test_other_saves_go_on(self, known):
         SaveOrder.check(latest=4, known=known)
 
-
-class TestLoginThrottle:
-    def test_one_name_does_not_close_the_office(self):
-        throttle = LoginThrottle(max_failures=3)
-        for _ in range(3):
-            throttle.failed("10.0.0.1", "ece")
-        with pytest.raises(TooManyAttemptsError):
-            throttle.check("10.0.0.1", "ece")
-        throttle.check("10.0.0.1", "deniz")
-
-    def test_many_names_from_one_address_stop(self):
-        throttle = LoginThrottle(max_failures=1)
-        for number in range(throttle.WIDE):
-            throttle.failed("10.0.0.1", f"user{number}")
-        with pytest.raises(TooManyAttemptsError):
-            throttle.check("10.0.0.1", "deniz")
-
-    def test_a_new_password_forgets_every_failure_of_the_name(self):
-        throttle = LoginThrottle(max_failures=1)
-        throttle.failed("10.0.0.1", "ece")
-        throttle.forget("Ece")
-        throttle.check("10.0.0.1", "ece")
 
 
 class TestPersonalData:

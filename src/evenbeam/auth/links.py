@@ -89,7 +89,7 @@ class PasswordLinkService:
         """Set the password; every session of the user ends. The username:
         the caller signs the user in."""
         throttle_key = f"password-link:{address}"
-        self._throttle.check(address, throttle_key)
+        attempt = await self._throttle.enter(address, throttle_key)
         now = datetime.now(UTC)
         try:
             async with self._database.session() as session, session.begin():
@@ -139,9 +139,13 @@ class PasswordLinkService:
                 )
                 username = user.username
         except NotFoundError:
-            self._throttle.failed(address, throttle_key)
+            # A wrong link: the attempt keeps its place in the count.
             raise
-        self._throttle.forget(username)
+        except Exception:
+            await self._throttle.release(address, throttle_key, attempt)
+            raise
+        await self._throttle.release(address, throttle_key, attempt)
+        await self._throttle.forget(username)
         return username
 
     # ------------------------------------------------------------- user

@@ -17,6 +17,7 @@ from evenbeam.outbound import SecretBox
 from .accounts import AccountService
 from .credentials import Passwords
 from .models import PasswordReset
+from .attempts import MemoryAttemptLog, ValkeyAttemptLog
 from .throttle import LoginThrottle
 
 
@@ -42,10 +43,18 @@ class PasswordResetCommand:
     async def run(username: str, password: str) -> None:
         config = StudioConfig.from_env()
         database = Database(config.database_url, SecretBox.of(config.uploads_dir))
+        # The attempts that studio-core counted, so the new password works now.
+        attempts = (
+            ValkeyAttemptLog.from_url(config.valkey_url)
+            if config.executor == "celery"
+            else MemoryAttemptLog()
+        )
+        throttle = LoginThrottle(attempts)
         try:
-            accounts = AccountService(database, Passwords(), LoginThrottle())
+            accounts = AccountService(database, Passwords(), throttle)
             await accounts.reset_password(username, password)
         finally:
+            await throttle.close()
             await database.close()
 
 

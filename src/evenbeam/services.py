@@ -20,6 +20,7 @@ from evenbeam.auth import (
     PasswordLinkService,
     Passwords,
 )
+from evenbeam.auth.attempts import AttemptLog, MemoryAttemptLog, ValkeyAttemptLog
 from evenbeam.catalog import DatasetCatalog, PromptCatalog
 from evenbeam.client.gateway import GatewayChatClient
 from evenbeam.client.lab_directory import LabDirectory
@@ -92,7 +93,8 @@ class StudioServices:
         self.catalog = catalog or StudioCatalog.build(resources)
         self.database = Database(self.config.database_url, self.box)
         self.audit = AuditLog(self.database)
-        passwords, throttle = Passwords(), LoginThrottle()
+        passwords = Passwords()
+        throttle = self.throttle = LoginThrottle(self._attempts())
         self.auth = AuthService(self.database, self.audit, passwords, throttle)
         self.accounts = AccountService(self.database, passwords, throttle)
         self.password_links = PasswordLinkService(self.database, passwords, throttle)
@@ -253,12 +255,18 @@ class StudioServices:
         await self.lab_proxy.close()
         await self.gateway_admin.close()
         await self.broker.close()
+        await self.throttle.close()
         await self.database.close()
 
     def _broker(self) -> RunEventBroker:
         if self.inline:
             return InMemoryEventBroker()
         return ValkeyEventBroker.from_url(self.config.valkey_url)
+
+    def _attempts(self) -> AttemptLog:
+        if self.inline:
+            return MemoryAttemptLog()
+        return ValkeyAttemptLog.from_url(self.config.valkey_url)
 
     def _launcher(self) -> RunLauncher:
         if self.inline:
