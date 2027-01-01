@@ -174,6 +174,12 @@ class AccessCalls:
                     "archived": False,
                 }
             ),
+            "POST /archive/delete": Call(
+                json={"kind": "prompt", "key": str(ids["prompt_id"])}
+            ),
+            "PUT /admin/keeping": Call(
+                json={"archived_days": 30, "run_days": 90, "audit_days": 365}
+            ),
             "PUT /descriptions": Call(
                 json={
                     "kind": "prompt",

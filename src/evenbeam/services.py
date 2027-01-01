@@ -42,6 +42,7 @@ from evenbeam.gates import (
 from evenbeam.imports.service import TraceImportService
 from evenbeam.invites import InviteService
 from evenbeam.judging import ServiceDirectory
+from evenbeam.keeping import KeepingService, UnusedFiles
 from evenbeam.labpower import LabPowerService
 from evenbeam.labproxy import LabProxyService
 from evenbeam.live import CorpusService, FlowTrialService, LiveService, QuestionDesk
@@ -156,6 +157,14 @@ class StudioServices:
         self.prompts = PromptCatalog(self.database, self.policy)
         self.prompt_store = PromptStore(self.database, self.policy)
         self.archive = ArchiveService(self.database, self.policy)
+        self.keeping = KeepingService(
+            self.database,
+            self.policy,
+            self.archive,
+            UnusedFiles(self.database, self.config.uploads_dir, self.lab_client),
+            self.lab_client,
+        )
+        self.archive.delete_on = self.keeping.delete_on
         self.descriptions = DescriptionService(self.database, self.policy, self.archive)
         self.names = RenameService(self.database, self.policy, self.archive)
         self.workflows = WorkflowStore(self.database, self.policy)

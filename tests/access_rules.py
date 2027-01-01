@@ -80,6 +80,8 @@ class AccessRules:
     ADMIN = """
         GET /users  POST /users  PATCH /users/{username}
         POST /users/{username}/password-link  POST /users/{username}/sign-out
+        POST /users/{username}/erase  GET /admin/keeping  PUT /admin/keeping
+        POST /archive/delete
         POST /teams  POST /revalidation/nights  PUT /admin/projects/{slug}/quota
         GET /admin/person-tokens  PUT /admin/person-tokens
         PUT /admin/person-tokens/{username}  GET /admin/providers

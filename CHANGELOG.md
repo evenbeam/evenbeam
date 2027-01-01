@@ -13,6 +13,11 @@ Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
   every request: a request that does not fit in the tokens that are left is not sent.
   A run that meets a limit stops and keeps its answers. The live address uses the
   tokens of the project only.
+- Old data is deleted for good, each night: archived things after 30 days, runs with
+  their questions and answers after 90 days (not the proof of a live version), the
+  audit log after one year. An admin changes the days (`/admin/keeping`); 0 keeps for
+  ever. An update deletes nothing in its first 30 days. The archive shows the day.
+- An admin can delete one archived thing at once, and erase a deactivated user.
 - A refused outside address can be asked again, and goes back to the admin.
 - The judge comparison gives 30 answers of the last gate, good and bad ones, and
   asks for Cohen's kappa of at least 0.6 beside 80% the same.

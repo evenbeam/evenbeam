@@ -1,4 +1,4 @@
-"""Things that a user put away. Nothing is deleted."""
+"""Things that a user put away. They can come back until their time ends."""
 
 from datetime import datetime
 from enum import StrEnum
@@ -29,6 +29,8 @@ class ArchivedThing(BaseModel):
     # None: a team.
     project: str | None
     archived_at: datetime | None
+    # When the installation deletes it for good; None: it stays.
+    deleted_on: datetime | None = None
 
 
 class ArchiveChange(BaseModel):

@@ -1,9 +1,10 @@
 """Put an agent, a dataset, a prompt, a workflow or a team away, and back.
 
 An archived thing leaves the lists and takes no change. Its page, its
-versions and its gate results stay, so an old proof can still be read.
+versions and its gate results stay until its time ends (see ``keeping``).
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import ClassVar
 
@@ -44,6 +45,10 @@ Row = (
 )
 
 
+# Gives the function from the time of archiving to the time of deletion.
+DeleteOn = Callable[[], Awaitable[Callable[[datetime], datetime | None]]]
+
+
 class ArchiveService:
     ROWS: ClassVar[dict[ArchiveKind, type[Row]]] = {
         ArchiveKind.AGENT: AgentRow,
@@ -65,6 +70,8 @@ class ArchiveService:
     TEAM = "team.create"
 
     def __init__(self, database: Database, policy: AccessPolicy) -> None:
+        # The service of the keeping times sets it.
+        self.delete_on: DeleteOn | None = None
         self._database = database
         self._policy = policy
         self._scope = ProjectScope(policy)
@@ -90,6 +97,11 @@ class ArchiveService:
                     select(TeamRow).where(TeamRow.archived_at.is_not(None))
                 )
                 found += [self._team(team) for team in teams]
+        if self.delete_on is not None:
+            deleted_on = await self.delete_on()
+            for thing in found:
+                if thing.kind is not ArchiveKind.TEAM:
+                    thing.deleted_on = deleted_on(thing.archived_at)
         return sorted(found, key=lambda thing: thing.archived_at, reverse=True)
 
     async def change(self, principal: Principal, body: ArchiveChange) -> ArchivedThing:
@@ -112,6 +124,15 @@ class ArchiveService:
         row, project = await self._allowed(session, principal, change)
         self._scope.check_open(f"'{row.name}'", row.archived_at)
         return row, project
+
+    async def archived(
+        self, session: AsyncSession, principal: Principal, body: ArchiveChange
+    ) -> Row:
+        """An archived thing that the user may change."""
+        row, _ = await self._allowed(session, principal, body)
+        if row.archived_at is None:
+            raise ConflictError(f"archive '{self.name_of(row)}' first")
+        return row
 
     # ------------------------------------------------------------ parts
 
@@ -210,7 +231,7 @@ class ArchiveService:
         if (row.archived_at is not None) == body.archived:
             return
         row.archived_at = datetime.now(UTC) if body.archived else None
-        name = ArchiveService._name(row)
+        name = ArchiveService.name_of(row)
         AuditLog.add(
             session,
             principal.user_id,
@@ -224,13 +245,13 @@ class ArchiveService:
         return ArchivedThing(
             kind=kind,
             key=row.slug if isinstance(row, AgentRow) else str(row.id),
-            name=ArchiveService._name(row),
+            name=ArchiveService.name_of(row),
             project=project,
             archived_at=row.archived_at,
         )
 
     @staticmethod
-    def _name(row: Row | TeamRow) -> str:
+    def name_of(row: Row | TeamRow) -> str:
         if isinstance(row, AgentRow | TeamRow):
             return row.slug
         return row.filename if isinstance(row, TraceImportRow) else row.name

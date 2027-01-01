@@ -61,6 +61,15 @@ class WorkerJobs:
         )
         return report.id
 
+    async def keeping(self) -> int:
+        services = StudioServices(self._config)
+        try:
+            removed = await services.keeping.night()
+        finally:
+            await services.close()
+        logger.info("keeping: %s", removed.model_dump())
+        return sum(removed.model_dump().values())
+
     async def reap_runs(self) -> int:
         services = StudioServices(self._config)
         try:
@@ -90,6 +99,13 @@ class NightlyGatesTask(Task):
 
     def run(self) -> int | None:
         return asyncio.run(WorkerJobs(StudioConfig.from_env()).nightly_gates())
+
+
+class KeepingTask(Task):
+    name = StudioCelery.KEEPING_TASK
+
+    def run(self) -> int:
+        return asyncio.run(WorkerJobs(StudioConfig.from_env()).keeping())
 
 
 class ReapRunsTask(Task):

@@ -62,7 +62,7 @@ class RenameService:
 
     async def _follow(self, session: AsyncSession, asset: AssetRow, name: str) -> None:
         if asset.kind == AssetKind.CORPUS.value:
-            users = await self._readers(session, asset)
+            users = await self.readers(session, asset)
             if users:
                 raise ConflictError(
                     f"{', '.join(users)} reads '{asset.name}' by its name"
@@ -75,23 +75,29 @@ class RenameService:
             if (agent.gate_settings or {}).get("dataset") == asset.name:
                 agent.gate_settings = {**agent.gate_settings, "dataset": name}
 
-    async def _readers(self, session: AsyncSession, asset: AssetRow) -> list[str]:
-        """The agents and the saved workflows that name the corpus."""
+    @classmethod
+    async def readers(
+        cls, session: AsyncSession, asset: AssetRow, only_open: bool = False
+    ) -> list[str]:
+        """The agents and the saved workflows that name the corpus;
+        ``only_open``: without the archived ones."""
+        open_agent = [AgentRow.archived_at.is_(None)] if only_open else []
+        open_flow = [WorkflowRow.archived_at.is_(None)] if only_open else []
         versions = await session.execute(
             select(AgentRow.slug, AgentVersionRow.spec)
             .join(AgentRow, AgentRow.id == AgentVersionRow.agent_id)
-            .where(AgentRow.project_id == asset.project_id)
+            .where(AgentRow.project_id == asset.project_id, *open_agent)
         )
         workflows = await session.execute(
             select(WorkflowRow.name, WorkflowVersionRow.yaml)
             .join(WorkflowRow, WorkflowRow.id == WorkflowVersionRow.workflow_id)
-            .where(WorkflowRow.project_id == asset.project_id)
+            .where(WorkflowRow.project_id == asset.project_id, *open_flow)
         )
         found = [
             *versions.tuples(),
             *((flow, yaml.safe_load(text)) for flow, text in workflows.tuples()),
         ]
-        return sorted({user for user, spec in found if self._names(spec, asset.name)})
+        return sorted({user for user, spec in found if cls._names(spec, asset.name)})
 
     @classmethod
     def _names(cls, value: Any, corpus: str) -> bool:

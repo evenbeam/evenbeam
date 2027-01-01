@@ -41,14 +41,16 @@ class Database:
         )
         Seal.attach(self.engine.sync_engine.dialect, box)
         if sqlite:
-            event.listen(self.engine.sync_engine, "connect", self._sqlite_wal)
+            event.listen(self.engine.sync_engine, "connect", self._sqlite_rules)
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
 
     @staticmethod
-    def _sqlite_wal(connection: Any, _: Any) -> None:
-        """Readers do not block the writer, and the writer not the readers."""
+    def _sqlite_rules(connection: Any, _: Any) -> None:
+        """Readers do not block the writer, and the writer not the readers.
+        A row goes with its owner, as in PostgreSQL."""
         cursor = connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
     def session(self) -> AsyncSession:

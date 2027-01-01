@@ -41,6 +41,7 @@ from evenbeam.routes import (
     GateRoutes,
     ImportRoutes,
     InviteRoutes,
+    KeepingRoutes,
     LabProxyRoutes,
     LiveRoutes,
     MessageRoutes,
@@ -152,6 +153,7 @@ class StudioApp(StudioServices):
             ArchiveRoutes(
                 self.archive, self.descriptions, self.names, self.authenticator
             ),
+            KeepingRoutes(self.keeping, self.authenticator),
             WorkflowRoutes(self.workflows, self.authenticator),
             ProviderRoutes(self.providers, self.authenticator),
             OperationRoutes(self.operation, self.queue, self.authenticator),
