@@ -82,7 +82,7 @@ class QuestionDesk:
         spender = Spender(
             project_id=project_id, user_id=payer.user_id if payer else None
         )
-        Spending.enter(spender, self._quotas.ledger)
+        Spending.enter(spender, self._quotas.ledger, may_swap=for_person)
         try:
             return await FlowRunner(HurriedChat(self._chat), self._search).answer(
                 flow, fields

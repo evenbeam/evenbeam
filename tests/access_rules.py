@@ -8,7 +8,7 @@ class AccessRules:
     PROJECT: ClassVar[dict[str, str]] = {
         "viewer": """
             GET /projects/{slug}/members  GET /projects/{slug}/activity
-            GET /projects/{slug}/quota  GET /agents  GET /agents/{agent}
+            GET /projects/{slug}/quota  GET /projects/{slug}/model-tokens  GET /agents  GET /agents/{agent}
             GET /agents/{agent}/versions  GET /agents/{agent}/versions/{number}
             GET /agents/{agent}/versions/{number}/gates
             GET /agents/{agent}/gate-settings  GET /agents/{agent}/judge/samples
@@ -88,6 +88,7 @@ class AccessRules:
         POST /teams  POST /revalidation/nights  PUT /admin/projects/{slug}/quota
         GET /admin/person-tokens  PUT /admin/person-tokens
         PUT /admin/person-tokens/{username}  GET /admin/providers
+        GET /admin/model-tokens  PUT /admin/model-tokens
         PUT /admin/egress  PUT /admin/providers/{name}
         DELETE /admin/providers/{name}  PUT /admin/providers/{name}/key
         DELETE /admin/providers/{name}/key  GET /admin/providers/{name}/models

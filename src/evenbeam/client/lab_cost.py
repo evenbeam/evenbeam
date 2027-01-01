@@ -2,7 +2,9 @@
 
 from typing import Any, ClassVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from .spending import ModelUse
 
 
 class LabCalls(BaseModel):
@@ -10,10 +12,15 @@ class LabCalls(BaseModel):
 
     calls: int
     tokens_each: int
+    models: set[str] = Field(default_factory=set)
 
     @property
     def tokens(self) -> int:
         return self.calls * self.tokens_each
+
+    @property
+    def use(self) -> ModelUse:
+        return ModelUse.shared(self.models, self.calls, self.tokens)
 
 
 class LabCost:
@@ -27,7 +34,22 @@ class LabCost:
 
     @classmethod
     def of(cls, lab: str, path: str, body: dict[str, Any] | None) -> LabCalls:
-        body = body or {}
+        cost = cls._calls(lab, path, body or {})
+        return cost.model_copy(update={"models": cls._models(body or {})})
+
+    @staticmethod
+    def _models(body: dict[str, Any]) -> set[str]:
+        """The embedding model of a search makes no answer: it has no tokens."""
+        found: set[str] = set()
+        for name, value in body.items():
+            if name.startswith("embed") or not name.endswith(("model", "models")):
+                continue
+            values = value if isinstance(value, list) else [value]
+            found |= {one for one in values if isinstance(one, str) and one}
+        return found
+
+    @classmethod
+    def _calls(cls, lab: str, path: str, body: dict[str, Any]) -> LabCalls:
         match lab, path.strip("/").split("/")[-1]:
             case "rag", "benchmark":
                 configs = (

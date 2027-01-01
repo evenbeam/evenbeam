@@ -22,6 +22,7 @@ from evenbeam.db.tables import (
     GateRunRow,
     InviteRow,
     MembershipRow,
+    ModelUsageRow,
     NoteRow,
     PasswordLinkRow,
     ProjectMemberRow,
@@ -189,9 +190,8 @@ class KeepingService:
             await session.execute(delete(SessionRow).where(SessionRow.expires_at < now))
             for table in (InviteRow, PasswordLinkRow):
                 await session.execute(delete(table).where(table.expires_at < before))
-            await session.execute(
-                delete(UserUsageRow).where(UserUsageRow.day < before.date())
-            )
+            for table in (UserUsageRow, ModelUsageRow):
+                await session.execute(delete(table).where(table.day < before.date()))
         return await self._delete_all(AuditRow, AuditRow.at < before)
 
     async def _delete_all(self, table, *where: ColumnElement[bool]) -> int:

@@ -4,21 +4,23 @@ Studio does not import the labs: each lab runs as its own service, and
 a lab node sends one request to its API.
 """
 
+import json
 import os
 from typing import Any, ClassVar
 
 import httpx
 
 from .errors import LabCallError
-from .lab_cost import LabCost
+from .lab_cost import LabCalls, LabCost
 from .lab_space import LabSpace
-from .spending import Spending
+from .spending import Calls, ModelUse, Spending
 
 
 class LabClient:
     # The lab says in its answer how many model calls the request cost.
     CALLS: ClassVar[str] = "X-Evenbeam-Model-Calls"
     TOKENS: ClassVar[str] = "X-Evenbeam-Model-Tokens"
+    MODELS: ClassVar[str] = "X-Evenbeam-Models"
     # lab -> (environment variable, default URL in the platform network)
     LABS: ClassVar[dict[str, tuple[str, str]]] = {
         "review": ("REVIEW_LAB_URL", "http://review-lab:8000"),
@@ -54,15 +56,33 @@ class LabClient:
         if spending is None or cost.calls == 0:
             return (await self._send(lab, path, json=body)).json()
         spender, meter = spending
-        held = await meter.hold(spender, cost.calls, cost.tokens)
-        calls = tokens = 0
+        held = await meter.hold(spender, cost.use)
+        used = ModelUse()
         try:
             response = await self._send(lab, path, json=body)
-            calls = self.number(response, self.CALLS, 1)
-            tokens = self.number(response, self.TOKENS, 0)
+            used = self.used(response, cost)
             return response.json()
         finally:
-            await meter.settle(held, spender, calls, tokens)
+            await meter.settle(held, spender, used)
+
+    @classmethod
+    def used(cls, response: httpx.Response, cost: LabCalls) -> ModelUse:
+        """What the lab says that the request cost. Calls that it gives no
+        model for count for the models of the request."""
+        calls = cls.number(response, cls.CALLS, 1 if cost.calls else 0)
+        tokens = cls.number(response, cls.TOKENS, 0)
+        try:
+            named = json.loads(response.headers.get(cls.MODELS, "{}"))
+            found = {
+                str(model)[:200]: Calls(calls=int(each[0]), tokens=int(each[1]))
+                for model, each in named.items()
+            }
+        except (ValueError, TypeError, AttributeError, IndexError):
+            found = {}
+        use = ModelUse(models=found)
+        if (use.calls, use.tokens) == (calls, tokens):
+            return use
+        return ModelUse.shared(cost.models, calls, tokens)
 
     @staticmethod
     def number(response: httpx.Response, name: str, without: int) -> int:

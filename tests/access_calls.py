@@ -121,6 +121,7 @@ class AccessCalls:
             "PUT /admin/projects/{slug}/quota": Call(
                 json={"requests_per_day": 1000000}
             ),
+            "PUT /admin/model-tokens": Call(json={"model": "no-such-model"}),
             "PUT /admin/person-tokens": Call(json={"tokens_per_day": 100000000}),
             "PUT /admin/person-tokens/{username}": Call(
                 json={"tokens_per_day": 100000000}

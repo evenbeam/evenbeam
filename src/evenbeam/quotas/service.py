@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.audit import AuditLog
 from evenbeam.auth import AccessPolicy, Principal
-from evenbeam.client.spending import Spender
+from evenbeam.client.spending import ModelUse, Spender
 from evenbeam.db import Database
 from evenbeam.db.tables import (
     AppSettingRow,
@@ -27,6 +27,7 @@ from evenbeam.db.tables import (
 from evenbeam.errors import NotFoundError, QuotaExceededError
 from evenbeam.projects import ProjectScope
 
+from .by_model import ModelTokenService
 from .ledger import TokenLedger
 from .models import (
     EverybodyTokens,
@@ -48,6 +49,7 @@ class QuotaService:
         self._policy = policy
         self._scope = ProjectScope(policy)
         self.ledger = TokenLedger(database)
+        self.by_model = ModelTokenService(database, policy, self.ledger)
 
     # ----------------------------------------------------------- project
 
@@ -238,7 +240,7 @@ class QuotaService:
     ) -> None:
         """Count model use that did not go through the ledger."""
         spender = Spender(project_id=project_id, user_id=user_id)
-        await self.ledger.settle(None, spender, requests, tokens)
+        await self.ledger.settle([], spender, ModelUse.of("", requests, tokens))
 
     async def tokens_left(self, principal: Principal, project_id: int) -> int | None:
         """The tokens that the next work can use; None: no limit."""

@@ -927,9 +927,49 @@ class TokenHoldRow(Base):
     user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    # "": nobody named the model.
+    model: Mapped[str] = mapped_column(String(200), default="")
     requests: Mapped[int]
     tokens: Mapped[int]
     at: Mapped[datetime]
+
+
+class ModelUsageRow(Base):
+    """Model requests and tokens of one model in one hour (UTC)."""
+
+    __tablename__ = "model_usage"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    hour: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    model: Mapped[str] = mapped_column(String(200), primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    # 0: nobody, for example a nightly check. A key has no empty part, so
+    # this is no foreign key; an erased user keeps the number only.
+    user_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+    tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ModelLimitRow(Base):
+    """The daily tokens of one model. No row or None: no limit."""
+
+    __tablename__ = "model_limits"
+
+    model: Mapped[str] = mapped_column(String(200), primary_key=True)
+    tokens_per_person: Mapped[int | None]
+    tokens_for_all: Mapped[int | None]
+    # A trial goes on with this model; None: it waits for the next day.
+    instead: Mapped[str | None] = mapped_column(String(200))
+    # Username -> tokens a day, in place of ``tokens_per_person``.
+    people: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+    # Project slug -> tokens a day of that project.
+    projects: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+    updated_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime]
 
 
 class LiveCallRow(Base):

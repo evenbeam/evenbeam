@@ -19,6 +19,8 @@ class ChatReply(BaseModel):
     completion_tokens: int | None = None
     # The answer reached ``max_tokens``: its end is missing.
     cut: bool = False
+    # The model that answered when the limit of the asked one was used up.
+    instead: str | None = None
 
 
 class LabStatus(BaseModel):

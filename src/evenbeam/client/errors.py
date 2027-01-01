@@ -17,7 +17,12 @@ class NotAskedError(RuntimeError):
 
 class SpentError(NotAskedError):
     """The daily limit of the project or of the person has no room for the
-    call, so it was not made."""
+    call, so it was not made. ``instead``: the model that an admin chose for
+    this case."""
+
+    def __init__(self, message: str, instead: str | None = None) -> None:
+        super().__init__(message)
+        self.instead = instead
 
 
 class LabCallError(RuntimeError):

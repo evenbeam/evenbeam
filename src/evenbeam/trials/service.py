@@ -51,10 +51,10 @@ class TrialService:
         await self._providers.check(principal, project_id, {body.model})
         await self._quotas.check(principal, project_id)
         spender = Spender(project_id=project_id, user_id=principal.user_id)
-        Spending.enter(spender, self._quotas.ledger)
+        Spending.enter(spender, self._quotas.ledger, may_swap=True)
         reply = await self._chat(body)
         return TrialAnswer(
-            model=body.model,
+            model=reply.instead or body.model,
             output=reply.output,
             latency_s=reply.latency_s,
             ttft_s=reply.ttft_s,
@@ -68,8 +68,9 @@ class TrialService:
         messages = [ChatMessage(role="user", content=body.question)]
         if body.system.strip():
             messages.insert(0, ChatMessage(role="system", content=body.system))
+        chat = MeteredChat(self.chat_client)
         try:
-            return await MeteredChat(self.chat_client).chat(
+            return await chat.chat(
                 body.model, messages, body.temperature, body.max_tokens
             )
         except SpentError as error:
@@ -78,7 +79,7 @@ class TrialService:
             raise ModelCallError(self._reason(error.response)) from error
         except (httpx.HTTPError, OSError, ValueError, RuntimeError) as error:
             detail = str(error) or type(error).__name__
-            raise ModelCallError(f"'{body.model}' did not answer: {detail}") from error
+            raise ModelCallError(f"'{chat.asked}' did not answer: {detail}") from error
 
     @staticmethod
     def _reason(response: httpx.Response) -> str:

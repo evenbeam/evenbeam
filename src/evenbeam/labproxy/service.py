@@ -12,7 +12,7 @@ from evenbeam.client.errors import SpentError
 from evenbeam.client.lab_cost import LabCalls, LabCost
 from evenbeam.client.lab_space import LabSpace
 from evenbeam.client.labs import LabClient
-from evenbeam.client.spending import Spender
+from evenbeam.client.spending import ModelUse, Spender
 from evenbeam.db import Database
 from evenbeam.errors import (
     ForbiddenError,
@@ -94,7 +94,7 @@ class LabProxyService:
         cost = LabCost.NONE if safe else LabCost.of(lab, path, body.payload)
         spender = Spender(project_id=project_id, user_id=principal.user_id)
         held = await self._room(principal, spender, cost)
-        calls = tokens = 0
+        used = ModelUse()
         try:
             response = await self._client.request(
                 method,
@@ -105,10 +105,7 @@ class LabProxyService:
                 **self._content(body),
             )
             if not safe:
-                calls = LabClient.number(
-                    response, LabClient.CALLS, 1 if cost.calls else 0
-                )
-                tokens = LabClient.number(response, LabClient.TOKENS, 0)
+                used = LabClient.used(response, cost)
         except httpx.HTTPError as error:
             logger.warning("lab %s does not answer: %r", lab, error)
             text = f"the {lab} lab does not answer. Try again in a minute"
@@ -119,7 +116,7 @@ class LabProxyService:
             )
         finally:
             if self.quota is not None:
-                await self.quota.ledger.settle(held, spender, calls, tokens)
+                await self.quota.ledger.settle(held, spender, used)
         return LabReply(
             status=response.status_code,
             content=response.content,
@@ -128,13 +125,13 @@ class LabProxyService:
 
     async def _room(
         self, principal: Principal, spender: Spender, cost: LabCalls
-    ) -> int | None:
+    ) -> list[int]:
         """Room for the request in the limits of the day, else 429."""
         if self.quota is None or cost.calls == 0:
-            return None
+            return []
         await self.quota.check(principal, spender.project_id)
         try:
-            return await self.quota.ledger.hold(spender, cost.calls, cost.tokens)
+            return await self.quota.ledger.hold(spender, cost.use)
         except SpentError as error:
             raise QuotaExceededError(str(error)) from error
 
