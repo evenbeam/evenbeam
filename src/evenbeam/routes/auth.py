@@ -19,6 +19,7 @@ from evenbeam.auth import (
     PasswordReset,
     ProfileUpdate,
 )
+from evenbeam.errors import ForbiddenError
 
 
 class AuthRoutes:
@@ -71,7 +72,9 @@ class AuthRoutes:
         return self._policy.describe(grant.principal)
 
     async def logout(self, request: Request, response: Response) -> None:
-        await self._auth.principal(request)  # CSRF check for the cookie
+        principal = await self._auth.principal(request)  # CSRF check too
+        if principal.via != "session":
+            raise ForbiddenError("an API key has no session to end")
         await self._service.logout(request.cookies[Authenticator.SESSION_COOKIE])
         self._auth.clear_cookies(response)
 

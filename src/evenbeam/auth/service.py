@@ -189,10 +189,7 @@ class AuthService:
     async def create_api_key(
         self, principal: Principal, request: ApiKeyCreate
     ) -> ApiKeyCreated:
-        if principal.via == "api_key":
-            raise ForbiddenError(
-                "an API key cannot make another key. Sign in to make one"
-            )
+        self._session_only(principal)
         key, prefix = Tokens.new_api_key()
         now = datetime.now(UTC)
         expires = (
@@ -259,7 +256,14 @@ class AuthService:
             )
         return project.id
 
+    @staticmethod
+    def _session_only(principal: Principal) -> None:
+        """A key that leaks must not show, make or stop the other keys."""
+        if principal.via != "session":
+            raise ForbiddenError("an API key cannot manage API keys. Sign in")
+
     async def list_api_keys(self, principal: Principal) -> list[ApiKeyRecord]:
+        self._session_only(principal)
         async with self._database.session() as session:
             rows = await session.execute(
                 select(ApiKeyRow, ProjectRow.slug)
@@ -270,6 +274,7 @@ class AuthService:
             return [self._key_record(row, project) for row, project in rows]
 
     async def revoke_api_key(self, principal: Principal, prefix: str) -> None:
+        self._session_only(principal)
         async with self._database.session() as session, session.begin():
             row = await session.scalar(
                 select(ApiKeyRow).where(
