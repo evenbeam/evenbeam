@@ -415,6 +415,9 @@ All paths start with `/api/v1`. `{agent}` is `/agents/{agent}?project=<project>`
 | `GET, POST /assets`, `GET /assets/{id}` | signed in / `asset.write` | Datasets (JSONL) and corpora (PDF, TXT) of the project with their versions. `POST` is a multipart upload; it gives version 1. |
 | `POST /assets/{id}/versions`, `POST /assets/{id}/rows` | `asset.write` | A new version from a file, or from edited rows. The same content gives the existing version (`created: false`). |
 | `GET /assets/{id}/versions/{n}/rows` | signed in | The rows of one dataset version. |
+| `POST /assets/check` | `asset.write` | What the studio reads in a file: the rows and fields, or the text. It saves nothing. |
+| `GET /assets/{id}/versions/{n}/text?offset=&limit=&find=` | signed in | The text of a document, and where the searched words are. |
+| `POST /assets/{id}/versions/{n}/pieces` | signed in | The pieces that an agent gets for a question. |
 | `GET /assets/{id}/versions/{n}/file` | signed in | The stored file of one version. |
 | `POST /assets/{id}/rows:append` | `asset.write` | A new dataset version: the rows of the latest version, then the new rows (e.g. bad memory turns for the golden set). |
 | `GET, POST /prompts`, `GET /prompts/{id}`, `POST /prompts/{id}/versions` | signed in / `asset.write` | The prompt store: saved prompts with immutable versions and the agent versions that use each. |
@@ -425,7 +428,7 @@ All paths start with `/api/v1`. `{agent}` is `/agents/{agent}?project=<project>`
 | `GET, POST /imports`, `GET /imports/{id}` | `asset.read` / `asset.write` | Trace imports. `POST` is a multipart upload (`format`, `file`). |
 | `PUT /imports/{id}/mapping`, `GET /imports/{id}/candidates?status=` | `asset.write` / `asset.read` | Map the fields; list the candidate rows. |
 | `PATCH /candidates/{id}`, `POST /imports/{id}/accept` | `asset.write` | Edit or reject a candidate; accept candidates into a dataset as one new version. |
-| `GET /observability` | signed in | Latency p50/p95/p99, TTFT, tokens and rejections per key and model, from the gateway metrics. |
+| `GET /observability` | signed in | The requests and tokens of the user's projects in the last 30 days. Admins and auditors also get latency p50/p95/p99, TTFT, tokens and rejections per key and model, from the gateway metrics. |
 | `POST /runs`, `GET /runs?workflow_id=`, `GET /runs/{id}` | `run.create` / `run.read` | Workflow runs. A run with `workflow_version_id` belongs to that saved workflow version; the workflow must be the same as the version. A run with a node of a lab that the deployment does not run gets 422 before it starts. `GET /runs/{id}` gives `usage`: tokens per model (generate and agent_flow nodes and the RAG judge) and the cost. |
 | `POST /live/{project}/{agent}`, `GET .../use` | `agent.ask` / `agent.read` | A question to the live version, and the answers, errors and p95 of today. |
 | `POST /projects/{slug}/try-flow` | `run.create` | One question through a flow that is not saved yet, with the output of each step. |
@@ -436,6 +439,7 @@ All paths start with `/api/v1`. `{agent}` is `/agents/{agent}?project=<project>`
 | `POST /runs/{id}/pause`, `POST /runs/{id}/resume` | `run.stop` | Hold a queued or running run, and let the same run go on. The run keeps its answers and frees its place in the queue. Nodes that do not ask a model start again. A resume gives 409 when the dataset files changed. |
 | `POST /runs/{id}/stop` | `run.stop` | Stop a queued, running or paused run. 409 when it has ended. |
 | `POST /runs/{id}/continue` | `run.create` | Start a new run with the answers of a run that stopped or failed. |
+| `GET /runs/{id}/nodes/{node}/answers?after=` | `run.read` | The answers of a node in a run that did not succeed yet. |
 | `GET /runs/{id}/events` | `run.read` | Server-sent events of a run. |
 | `GET /nodes`, `POST /workflows/validate` | signed in | Node catalog, workflow check. |
 | `GET /health`, `GET /metrics` (no prefix) | | Liveness, Prometheus metrics. |

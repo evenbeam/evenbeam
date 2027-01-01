@@ -147,6 +147,12 @@ class GateStudio:
             "reused": response.json()["reused"]
         }
 
+    def stage(self, number: int, stage: str) -> None:
+        moved = self.admin.post(
+            f"{AGENT}/versions/{number}/stage", json={"stage": stage}
+        )
+        assert moved.status_code == 200, moved.text
+
     def promote(self, number: int) -> int:
         lead = self.users["lead"]
         lead.post(f"{AGENT}/versions/{number}/stage", json={"stage": "candidate"})

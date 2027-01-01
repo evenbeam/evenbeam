@@ -52,6 +52,21 @@ class TestWorkflowStore:
         assert version["layout"] == {"src": {"x": 1, "y": 2}}
         assert "name: pipeline" in version["yaml"]
 
+    def test_the_prompts_of_a_workflow_are_in_the_prompt_store(self, studio):
+        client, _ = studio
+        workflow = copy.deepcopy(PIPELINE)
+        prompt = {"name": "answer", "version": "2", "template": "Q: {question}"}
+        for node, config in (("p", prompt), ("draft", {})):
+            workflow["nodes"].append(
+                {"id": node, "type": "prompt_template", "config": config}
+            )
+
+        Saved.create(client, workflow)
+
+        (saved,) = client.get("/api/v1/prompts").json()
+        assert (saved["name"], saved["latest"]["number"]) == ("answer", 2)
+        assert saved["latest"]["template"] == "Q: {question}"
+
     def test_an_edit_is_a_new_version_but_the_layout_alone_is_not(self, studio):
         client, _ = studio
         saved = Saved.create(client)

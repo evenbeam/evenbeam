@@ -17,17 +17,31 @@ from evenbeam.assets import (
 )
 from evenbeam.assets.service import AssetService
 from evenbeam.auth import Authenticator
+from evenbeam.live import CorpusService
+from evenbeam.live.models import (
+    DocumentPieces,
+    DocumentText,
+    FileCheck,
+    PieceQuestion,
+)
 from evenbeam.uploads import UploadReader
 
 
 class AssetRoutes:
-    def __init__(self, service: AssetService, authenticator: Authenticator) -> None:
+    def __init__(
+        self,
+        service: AssetService,
+        corpora: CorpusService,
+        authenticator: Authenticator,
+    ) -> None:
         self._service = service
+        self._corpora = corpora
         self._auth = authenticator
         self.router = APIRouter(prefix="/api/v1/assets", tags=["assets"])
         routes = [
             ("", self.list_assets, "GET", list[AssetRecord], 200),
             ("", self.create, "POST", AssetDetail, 201),
+            ("/check", self.check, "POST", FileCheck, 200),
             ("/{asset_id}", self.get_asset, "GET", AssetDetail, 200),
             ("/{asset_id}/versions", self.add_file, "POST", AssetVersionCreated, 201),
             ("/{asset_id}/rows", self.add_rows, "POST", AssetVersionCreated, 201),
@@ -40,6 +54,14 @@ class AssetRoutes:
                 201,
             ),
             ("/{asset_id}/versions/{number}/rows", self.rows, "GET", AssetRows, 200),
+            ("/{asset_id}/versions/{number}/text", self.text, "GET", DocumentText, 200),
+            (
+                "/{asset_id}/versions/{number}/pieces",
+                self.pieces,
+                "POST",
+                DocumentPieces,
+                200,
+            ),
         ]
         self.router.add_api_route(
             "/{asset_id}/versions/{number}/file",
@@ -95,6 +117,51 @@ class AssetRoutes:
             suite,
             project,
             fields,
+        )
+
+    async def check(
+        self,
+        request: Request,
+        kind: Annotated[AssetKind, Form()],
+        file: Annotated[UploadFile, File()],
+        suite: Annotated[str | None, Form()] = None,
+        fields: Annotated[list[str] | None, Form(max_length=50)] = None,
+        project: str | None = None,
+    ) -> FileCheck:
+        """The checks of an upload without the upload: the first rows or the
+        first text, or what is wrong. Nothing is stored."""
+        principal = await self._auth.principal(request)
+        content = await UploadReader.read(file)
+        return await self._corpora.check(
+            principal,
+            kind,
+            filename=file.filename or "",
+            content=content,
+            suite=suite,
+            project_slug=project,
+            fields=fields,
+        )
+
+    async def text(
+        self,
+        asset_id: int,
+        number: int,
+        request: Request,
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=4000, ge=1, le=20_000),
+        find: str = Query(default="", max_length=200),
+    ) -> DocumentText:
+        """A part of the text of a document, and where ``find`` is in it."""
+        return await self._corpora.text(
+            await self._auth.principal(request), asset_id, number, offset, limit, find
+        )
+
+    async def pieces(
+        self, asset_id: int, number: int, body: PieceQuestion, request: Request
+    ) -> DocumentPieces:
+        """The pieces that an agent would get for this question."""
+        return await self._corpora.pieces(
+            await self._auth.principal(request), asset_id, number, body
         )
 
     async def get_asset(self, asset_id: int, request: Request) -> AssetDetail:

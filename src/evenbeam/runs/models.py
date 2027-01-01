@@ -41,6 +41,15 @@ class NodeRunRecord(BaseModel):
     last_answer_at: datetime | None = None
 
 
+class NodeAnswer(BaseModel):
+    """One answer of a node that still works: what the model said to one item."""
+
+    id: int
+    item_id: str
+    rerun: int
+    row: dict[str, Any]
+
+
 class RunSummary(BaseModel):
     id: str
     # The project slug of the run.

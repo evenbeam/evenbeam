@@ -32,11 +32,26 @@ class GatewayTotals(BaseModel):
     rejected: int
 
 
+class ProjectUse(BaseModel):
+    """The model use of one project in the last days."""
+
+    project: str
+    requests: int
+    tokens: int
+
+
 class ObservabilityReport(BaseModel):
+    """Platform admins and auditors read the whole platform. Another user
+    reads the use of the projects that they can open, and nothing of others."""
+
+    platform: bool
     reachable: bool
+    projects: list[ProjectUse]
+    # The days that ``projects`` counts, today too (UTC).
+    days: int
     # Counters and histograms start with the gateway process.
     window: str = "since the gateway started"
     totals: GatewayTotals | None
     rows: list[LatencyRow]
     rejections: list[Rejection]
-    runs: RunCounts
+    runs: RunCounts | None

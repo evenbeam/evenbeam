@@ -126,6 +126,7 @@ class AgentFlowNode(Node):
             expected=item.expected,
             latency_s=answer.latency_s if answer.error is None else None,
             ttft_s=answer.ttft_s,
+            load_s=answer.load_s,
             prompt_tokens=sum(step.prompt_tokens or 0 for step in answer.steps),
             completion_tokens=sum(step.completion_tokens or 0 for step in answer.steps),
             cut=answer.steps[-1].cut,

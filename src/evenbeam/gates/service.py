@@ -15,6 +15,8 @@ from evenbeam.db import Database
 from evenbeam.db.tables import (
     AgentRow,
     AgentVersionRow,
+    AssetRow,
+    AssetVersionRow,
     GateRunRow,
     ProjectRow,
     RunRow,
@@ -695,7 +697,33 @@ class GateService(RunFinisher):
             if row.run_id and row.verdict in (self.ERROR, self.STOPPED)
         ]
         kept = await AnswerStore.counts(session, broken)
-        return [self._as_record(row, refs, names, own, kept) for row in rows]
+        questions = await self._questions(session, rows)
+        records = [self._as_record(row, refs, names, own, kept) for row in rows]
+        for row, record in zip(rows, records, strict=True):
+            if record.own_data:
+                record.dataset = questions.get(row.id)
+        return records
+
+    @staticmethod
+    async def _questions(
+        session: AsyncSession, rows: list[GateRunRow]
+    ) -> dict[int, str]:
+        """Gate id -> the dataset of the agent's project that it asked."""
+        found = await session.execute(
+            select(GateRunRow.id, AssetRow.name, AssetVersionRow.number)
+            .join(AgentVersionRow, AgentVersionRow.id == GateRunRow.agent_version_id)
+            .join(AgentRow, AgentRow.id == AgentVersionRow.agent_id)
+            .join(AssetRow, AssetRow.project_id == AgentRow.project_id)
+            .join(AssetVersionRow, AssetVersionRow.asset_id == AssetRow.id)
+            .where(
+                GateRunRow.id.in_([row.id for row in rows]),
+                AssetRow.kind == "dataset",
+                AssetVersionRow.sha256
+                == GateRunRow.resolved["dataset_sha256"].as_string(),
+            )
+            .order_by(AssetVersionRow.id)
+        )
+        return {gate: f"{name}@{number}" for gate, name, number in found.tuples()}
 
     @staticmethod
     def _as_record(

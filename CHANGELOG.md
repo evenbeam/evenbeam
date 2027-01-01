@@ -5,6 +5,15 @@
 Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 
 ### Added
+- The judge comparison gives 30 answers of the last gate, good and bad ones, and
+  asks for Cohen's kappa of at least 0.6 beside 80% the same.
+- The time to load a cold local model is not in the latency of a gate, a run or a trial. The result gives it apart (`load_s`). A test that uses a lab loads the model before the first question. The live address includes it, because a caller waits for it.
+- `GET /runs/{id}/nodes/{node}/answers`: the answers of a node while it works.
+- `POST /assets/check`: what the studio reads in a file, without a save. `GET /assets/{id}/versions/{n}/text` gives the text of a document and finds words in it. `POST /assets/{id}/versions/{n}/pieces` gives the pieces that an agent gets for a question.
+- Each prompt of an agent version, of a flow step and of a saved test workflow goes to the prompts of the project by itself. A migration adds the older ones. `GET /prompts` names the agent versions of each prompt with their stage and last gate (`uses`).
+- `GET /observability` shows the platform to admins and auditors only. Another user gets the requests and tokens of the projects that they can open (`projects`).
+- A gate names the dataset that it asked (`dataset`, "name@version").
+- `GET /fleet` also names the newest version that failed when it is a candidate, with its `stage`.
 - An agent flow and a test workflow with the same name are not two versions of one workflow: the second one gets 409.
 - `PUT /asset-names`: a new name for a dataset or a corpus. The gates that read the dataset by its name follow it. A corpus that a version names keeps its name.
 - **Steps**: a version can have steps before its answer (`steps`): a document search or another model. A prompt uses the output of an earlier step with its name in braces. The hash of a version without steps does not change.

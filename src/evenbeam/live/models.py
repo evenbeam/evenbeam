@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from evenbeam.flow import AgentFlow
 
@@ -48,3 +48,44 @@ class LiveUse(BaseModel):
     # agent with two models uses two for one answer. None: no limit.
     project_requests: int
     project_limit: int | None
+
+
+class FileCheck(BaseModel):
+    """A file that passed the checks of an upload and is not stored yet. A
+    dataset has rows, a document has text. Neither: the text of this PDF
+    cannot be read now."""
+
+    rows: int | None = None
+    fields: list[str] = []
+    sample: list[dict[str, Any]] = []
+    characters: int | None = None
+    text: str | None = None
+
+
+class DocumentText(BaseModel):
+    """A part of the text of a document, from the character ``offset`` on."""
+
+    characters: int
+    offset: int
+    text: str
+    # Where the searched words start in the whole text.
+    places: list[int] = []
+
+
+class PieceQuestion(BaseModel):
+    """A question to the document search, with the settings of an agent."""
+
+    question: str = Field(min_length=1, max_length=2000)
+    chunk_size: int = Field(default=300, ge=50, le=4000)
+    chunk_overlap: int = Field(default=30, ge=0, le=1000)
+    top_k: int = Field(default=2, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def _overlap_less_than_size(self) -> "PieceQuestion":
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be less than chunk_size")
+        return self
+
+
+class DocumentPieces(BaseModel):
+    pieces: list[str]

@@ -23,6 +23,7 @@ from .flow_nodes import FlowNodes
 from .launcher import RunLauncher
 from .model_names import ModelNames
 from .models import (
+    NodeAnswer,
     QueuedRun,
     RunAccepted,
     RunComparison,
@@ -75,6 +76,12 @@ class RunService:
         self.access: ProviderGuard | None = None
         # None: no daily limits (tests, dev).
         self.quota: QuotaGuard | None = None
+
+    async def node_answers(
+        self, run_id: str, node_id: str, after: int, limit: int
+    ) -> list[NodeAnswer]:
+        """What the model said so far, also while the node works."""
+        return await self._store.answers(run_id, node_id, after, limit)
 
     def validate(self, workflow: Workflow) -> list[ValidationIssue]:
         return self._validator.validate(workflow)

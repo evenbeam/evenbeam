@@ -54,6 +54,7 @@ class TestOwnQuestions:
         shas = [gate["resolved"]["dataset_sha256"] for gate in (own, other)]
         assert shas[0] == shas[1]
         assert own["own_data"] and other["own_data"]
+        assert own["dataset"] == "tickets@1"
 
     def test_a_pass_on_sample_questions_is_not_a_result(self, gates):
         number = gates.version("good")

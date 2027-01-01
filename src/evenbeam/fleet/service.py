@@ -147,7 +147,7 @@ class FleetService:
         newest: AgentVersionRow,
         gate: GateRunRecord | None,
     ) -> FailedVersion | None:
-        if Stage(newest.stage) is not Stage.DEV:
+        if Stage(newest.stage) not in (Stage.DEV, Stage.CANDIDATE):
             return None
         if gate is None or gate.verdict != "FAIL":
             return None
@@ -155,6 +155,7 @@ class FleetService:
             ref=RegistryService.ref(project.slug, agent.slug, newest.number),
             number=newest.number,
             model=str(newest.spec.get("model", "")),
+            stage=Stage(newest.stage),
             gate=gate,
         )
 

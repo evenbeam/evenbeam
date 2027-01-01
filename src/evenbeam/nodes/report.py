@@ -54,6 +54,14 @@ class ReportNode(Node):
                     f"p95 {latency.p95:.2f} s, p99 {latency.p99:.2f} s."
                 ),
             ]
+            if latency.load_s > 0:
+                lines += [
+                    "",
+                    (
+                        f"The model was not in memory at first. Its load took "
+                        f"{latency.load_s:.1f} s and is not in these times."
+                    ),
+                ]
         return {
             "report": Report(
                 markdown="\n".join(lines) + "\n",

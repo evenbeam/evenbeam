@@ -156,6 +156,7 @@ class GenerateNode(Node):
             expected=item.expected,
             latency_s=reply.latency_s,
             ttft_s=reply.ttft_s,
+            load_s=reply.load_s,
             prompt_tokens=reply.prompt_tokens,
             completion_tokens=reply.completion_tokens,
             cut=reply.cut,

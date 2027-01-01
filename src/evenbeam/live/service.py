@@ -61,7 +61,9 @@ class LiveService:
         except NotAskedError as error:
             await self._count(version_id, time.perf_counter() - start, False)
             raise AgentBusyError(str(error)) from error
-        await self._count(version_id, answer.latency_s, answer.output is not None)
+        # A caller waits for a cold model as well, so the live times have it.
+        seconds = answer.latency_s + answer.load_s
+        await self._count(version_id, seconds, answer.output is not None)
         if answer.output is None:
             raise AgentFailedError(answer.error or "the agent did not answer")
         return LiveAnswer(answer=answer.output, version=ref)

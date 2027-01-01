@@ -5,6 +5,7 @@ from fastapi.responses import StreamingResponse
 
 from evenbeam.auth import Authenticator
 from evenbeam.runs import (
+    NodeAnswer,
     QueuedRun,
     RunAccepted,
     RunComparison,
@@ -79,6 +80,12 @@ class RunRoutes:
             self.version_spec,
             methods=["GET"],
             response_model=VersionSpecDraft,
+        )
+        self.router.add_api_route(
+            "/{run_id}/nodes/{node_id}/answers",
+            self.node_answers,
+            methods=["GET"],
+            response_model=list[NodeAnswer],
         )
         self.router.add_api_route(
             "/{run_id}/events",
@@ -165,6 +172,20 @@ class RunRoutes:
         ``missing`` names what the run does not have."""
         await self._readable(request, run_id)
         return await self._service.version_spec(run_id)
+
+    async def node_answers(
+        self,
+        run_id: str,
+        node_id: str,
+        request: Request,
+        after: int = Query(default=0, ge=0),
+        limit: int = Query(default=500, ge=1, le=1000),
+    ) -> list[NodeAnswer]:
+        """The answers of a node in a run that did not succeed (yet), after
+        the answer with the id ``after``. A run that succeeded has them in
+        the output of the node."""
+        await self._readable(request, run_id)
+        return await self._service.node_answers(run_id, node_id, after, limit)
 
     async def stream_events(self, run_id: str, request: Request) -> StreamingResponse:
         """Live progress as server-sent events (snapshot, node events,

@@ -142,7 +142,7 @@ class StudioApp(StudioServices):
             RevalidationRoutes(self.revalidation, self.authenticator),
             QuotaRoutes(self.quotas, self.authenticator),
             CatalogRoutes(self.datasets, self.observability, self.authenticator),
-            AssetRoutes(self.assets, self.authenticator),
+            AssetRoutes(self.assets, self.corpora, self.authenticator),
             ImportRoutes(self.imports, self.authenticator),
             PromptRoutes(self.prompt_store, self.prompts, self.authenticator),
             NodeRoutes(self.catalog, self.authenticator),

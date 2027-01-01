@@ -27,7 +27,14 @@ from evenbeam.engine import (
 from evenbeam.errors import RunNotFoundError
 
 from .answers import AnswerStore
-from .models import NodeRunRecord, QueuedRunRow, RunPage, RunRecord, RunSummary
+from .models import (
+    NodeAnswer,
+    NodeRunRecord,
+    QueuedRunRow,
+    RunPage,
+    RunRecord,
+    RunSummary,
+)
 
 
 class RunStore:
@@ -423,6 +430,11 @@ class RunStore:
                 else:
                     started += count
         return waiting, started
+
+    async def answers(
+        self, run_id: str, node_id: str, after: int, limit: int
+    ) -> list[NodeAnswer]:
+        return await AnswerStore(self._database).read(run_id, node_id, after, limit)
 
     async def get(self, run_id: str) -> RunRecord:
         async with self._database.session() as session:

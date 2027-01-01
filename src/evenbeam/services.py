@@ -42,7 +42,7 @@ from evenbeam.invites import InviteService
 from evenbeam.judging import ServiceDirectory
 from evenbeam.labpower import LabPowerService
 from evenbeam.labproxy import LabProxyService
-from evenbeam.live import FlowTrialService, LiveService, QuestionDesk
+from evenbeam.live import CorpusService, FlowTrialService, LiveService, QuestionDesk
 from evenbeam.messages import MessageService
 from evenbeam.nodes import StudioCatalog
 from evenbeam.notes import NoteService
@@ -167,7 +167,9 @@ class StudioServices:
         self.imports = TraceImportService(
             self.database, self.policy, self.assets, self.storage
         )
-        self.observability = ObservabilityService(self.chat_client, self.store)
+        self.observability = ObservabilityService(
+            self.chat_client, self.store, self.database, self.policy
+        )
         self.fleet = FleetService(self.database, self.policy, self.gates)
         self.fleet.proof_for = self.operation.proof_for
         self.messages = MessageService(
@@ -209,6 +211,7 @@ class StudioServices:
         self.flow_trials = FlowTrialService(
             self.database, self.policy, self.desk, self.providers
         )
+        self.corpora = CorpusService(self.assets, self.desk)
         self.live = LiveService(self.database, self.policy, self.desk, self.quotas)
         self.agreement = JudgeAgreementService(
             self.database, self.policy, self.chat_client, self.providers, self.quotas

@@ -1,7 +1,7 @@
 """Datasets and corpora of a project, with immutable versions."""
 
 from datetime import UTC, datetime
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -114,6 +114,57 @@ class AssetService:
             ]
             return AssetDetail(**record.model_dump(), history=history)
 
+    async def check(
+        self,
+        principal: Principal,
+        kind: AssetKind,
+        filename: str,
+        content: bytes,
+        suite: str | None = None,
+        project_slug: str | None = None,
+        fields: list[str] | None = None,
+    ) -> CheckedFile:
+        """The checks of an upload, before the user gives it a name. Nothing
+        is stored."""
+        async with self._database.session() as session:
+            await self._scope.require(session, principal, project_slug, "asset.write")
+        return await self._checked(
+            principal,
+            kind,
+            f"{kind.value}:{filename}",
+            filename,
+            content,
+            suite,
+            project_slug,
+            fields,
+        )
+
+    async def _checked(
+        self,
+        principal: Principal,
+        kind: AssetKind,
+        target: str,
+        filename: str,
+        content: bytes,
+        suite: str | None,
+        project_slug: str | None,
+        fields: list[str] | None,
+    ) -> CheckedFile:
+        """An unsafe file leaves a line in the audit log."""
+        try:
+            return self._rules.check(
+                kind, filename, content, fields or self._required(suite)
+            )
+        except UnsafeFileError as error:
+            async with self._database.session() as session, session.begin():
+                project = await self._scope.require(
+                    session, principal, project_slug, "asset.write"
+                )
+                RejectedUploads.record(
+                    session, principal, project.id, target, filename, content, error
+                )
+            raise
+
     async def create(
         self,
         principal: Principal,
@@ -126,25 +177,16 @@ class AssetService:
         project_slug: str | None = None,
         fields: list[str] | None = None,
     ) -> AssetDetail:
-        try:
-            checked = self._rules.check(
-                kind, filename, content, fields or self._required(suite)
-            )
-        except UnsafeFileError as error:
-            async with self._database.session() as session, session.begin():
-                project = await self._scope.require(
-                    session, principal, project_slug, "asset.write"
-                )
-                RejectedUploads.record(
-                    session,
-                    principal,
-                    project.id,
-                    f"{kind.value}:{name}",
-                    filename,
-                    content,
-                    error,
-                )
-            raise
+        checked = await self._checked(
+            principal,
+            kind,
+            f"{kind.value}:{name}",
+            filename,
+            content,
+            suite,
+            project_slug,
+            fields,
+        )
         async with self._database.session() as session, session.begin():
             project = await self._scope.require(
                 session, principal, project_slug, "asset.write"
@@ -259,6 +301,20 @@ class AssetService:
             offset=offset,
             rows=rows[offset : offset + limit],
         )
+
+    def sample(self, checked: CheckedFile, count: int) -> list[dict[str, Any]]:
+        return self._rules.parse_jsonl(checked.content)[:count]
+
+    async def corpus(
+        self, principal: Principal, asset_id: int, number: int
+    ) -> tuple[int, str]:
+        """The project and the sha256 of one version of a document."""
+        async with self._database.session() as session:
+            asset, _ = await self._open(session, principal, asset_id)
+            version = await self._find_version(session, asset_id, number)
+        if asset.kind != AssetKind.CORPUS.value:
+            raise InvalidInputError("only a document has text")
+        return asset.project_id, version.sha256
 
     async def file(
         self, principal: Principal, asset_id: int, number: int

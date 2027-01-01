@@ -46,6 +46,11 @@ class TestPauseRun(PauseSetup):
         gates.admin.portal.call(gates.studio.runs.wait_idle)
         held = self.answered(gates, run_id, "ask", 12)
         assert held["status"] == "paused" and held["error"] is None
+        path = f"{RUNS}/{run_id}/nodes/ask/answers"
+        answers = viewer.get(path).json()
+        assert len(answers) == 12 and answers[0]["row"]["output"]
+        later = viewer.get(path, params={"after": answers[9]["id"]}).json()
+        assert [a["id"] for a in later] == [a["id"] for a in answers[10:]]
         [listed] = gates.admin.get(RUNS, params={"project": "support"}).json()
         assert (listed["answered"], listed["total"]) == (12, 75)
         assert listed["started_from"] == held["started_from"] == "support/triage@v1"

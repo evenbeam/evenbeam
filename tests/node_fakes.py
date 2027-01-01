@@ -33,6 +33,10 @@ class FakeChatClient:
     def __init__(self, truth: dict[str, str]) -> None:
         self.truth = truth  # ticket text -> label
         self.calls = 0
+        self.loaded: list[str] = []
+
+    async def load(self, model: str) -> None:
+        self.loaded.append(model)
 
     async def chat(
         self,

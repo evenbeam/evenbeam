@@ -24,10 +24,14 @@ class CorpusReader:
     async def text(self, sha: str) -> str:
         media_type = self._storage.media_type(sha, (MediaType.TXT, MediaType.PDF))
         content = self._storage.read(sha, media_type)
+        return await self.read(media_type, content, sha[:12])
+
+    async def read(self, media_type: MediaType, content: bytes, name: str) -> str:
+        """The text of a file that is perhaps not stored."""
         if media_type is MediaType.TXT:
             return content.decode("utf-8")
         answer = await self._client.upload(
-            self.LAB, "/extract-document", f"{sha[:12]}.pdf", content
+            self.LAB, "/extract-document", f"{name}.pdf", content
         )
         return str(answer.get("text", ""))
 
@@ -44,13 +48,16 @@ class DocumentSearch:
         self._texts: OrderedDict[str, str] = OrderedDict()
         self._lock = asyncio.Lock()
 
+    async def read(self, media_type: MediaType, content: bytes) -> str:
+        return await self._reader.read(media_type, content, "upload")
+
     async def find(self, step: SearchStep, query: str) -> list[str]:
         """``step.corpus_ref`` is a sha256 here (``AgentFlow.pinned``)."""
         answer = await self._client.post(
             CorpusReader.LAB,
             "/retrieve",
             {
-                "raw_text": await self._text(step.corpus_ref),
+                "raw_text": await self.text(step.corpus_ref),
                 "queries": [query],
                 "chunk_size": step.chunk_size,
                 "chunk_overlap": step.chunk_overlap,
@@ -62,7 +69,7 @@ class DocumentSearch:
             raise ValueError(f"the RAG lab gave {len(results)} results for 1 query")
         return [str(piece) for piece in results[0]["chunks"]]
 
-    async def _text(self, sha: str) -> str:
+    async def text(self, sha: str) -> str:
         async with self._lock:
             if sha not in self._texts:
                 self._texts[sha] = await self._reader.text(sha)

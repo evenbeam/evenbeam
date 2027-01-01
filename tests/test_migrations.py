@@ -64,6 +64,81 @@ class TestMigrations:
         assert diff == []
 
 
+class TestPromptLibrary:
+    """0023 puts the prompts of agent versions and workflows in the store."""
+
+    FLOW: ClassVar[str] = (
+        "name: flow\nnodes:\n- id: p\n  type: prompt_template\n"
+        "  config: {name: flow-prompt, template: 'F: {question}'}\n"
+    )
+
+    def test_used_prompts_are_saved_once(self, tmp_path, monkeypatch):
+        root = Path(__file__).resolve().parents[1]
+        path = tmp_path / "studio.db"
+        monkeypatch.setenv("STUDIO_DATABASE_URL", f"sqlite+aiosqlite:///{path}")
+        config = Config(str(root / "alembic.ini"))
+        command.upgrade(config, "0022")
+        engine = create_engine(f"sqlite:///{path}")
+        with engine.begin() as db:
+            self._fill(db)
+        engine.dispose()
+
+        command.upgrade(config, "head")
+
+        engine = create_engine(f"sqlite:///{path}")
+        with engine.connect() as db:
+            found = db.execute(
+                text(
+                    "SELECT p.name, v.number, v.template FROM prompt_versions v"
+                    " JOIN prompts p ON p.id = v.prompt_id ORDER BY p.name, v.number"
+                )
+            ).all()
+        engine.dispose()
+        assert [tuple(row) for row in found] == [
+            ("answer", 1, "A: {question}"),
+            ("answer", 2, "B: {question}"),
+            ("bot.rewrite", 1, "Rewrite {question}"),
+            ("flow-prompt", 1, "F: {question}"),
+        ]
+
+    @classmethod
+    def _fill(cls, db) -> None:
+        meta = MetaData()
+        meta.reflect(db)
+
+        def prompt(version: str, letter: str) -> dict:
+            template = letter + ": {question}"
+            return {"name": "answer", "version": version, "template": template}
+
+        step = {"kind": "model", "name": "rewrite", "template": "Rewrite {question}"}
+        specs = [
+            {"prompt": prompt("1", "A")},
+            {"prompt": prompt("2", "B"), "steps": [step]},
+            {"prompt": prompt("2", "B"), "model": "other"},
+        ]
+        rows = [
+            ("users", {"id": 1, "username": "lena"}),
+            ("projects", {"id": 9, "slug": "shop", "owner_user_id": 1}),
+            ("agents", {"id": 1, "project_id": 9, "slug": "bot"}),
+            *(
+                (
+                    "agent_versions",
+                    {"agent_id": 1, "number": n, "spec": spec, "content_hash": str(n)},
+                )
+                for n, spec in enumerate(specs, 1)
+            ),
+            ("workflows", {"id": 1, "project_id": 9, "name": "flow"}),
+            ("workflow_versions", {"workflow_id": 1, "number": 1, "yaml": cls.FLOW}),
+        ]
+        for name, values in rows:
+            row = dict(values)
+            for column in meta.tables[name].c:
+                if column.name in row or column.nullable or column.primary_key:
+                    continue
+                row[column.name] = TestProjectOwners._plain(column.type)
+            db.execute(meta.tables[name].insert().values(**row))
+
+
 class TestProjectOwners:
     """0009 moves the content of the shared project into personal and team
     projects."""

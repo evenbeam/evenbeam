@@ -110,6 +110,8 @@ class StepResult(BaseModel):
     pieces: list[str] = Field(default_factory=list)
     model: str | None = None
     latency_s: float = 0.0
+    # Seconds until a cold model was in memory; not in the times above.
+    load_s: float = 0.0
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     # The answer reached ``max_tokens``: its end is missing.
@@ -126,6 +128,8 @@ class FlowAnswer(BaseModel):
     latency_s: float
     error: str | None = None
     ttft_s: float | None = None
+    # Seconds until a cold model was in memory; not in the times above.
+    load_s: float = 0.0
     steps: list[StepResult]
 
     @property

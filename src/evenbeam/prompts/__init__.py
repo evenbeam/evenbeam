@@ -6,6 +6,7 @@ from .models import (
     PromptDiff,
     PromptRecord,
     PromptText,
+    PromptUse,
     PromptVersionCreated,
     PromptVersionRecord,
 )
@@ -19,6 +20,7 @@ __all__ = [
     "PromptRecord",
     "PromptStore",
     "PromptText",
+    "PromptUse",
     "PromptVersionCreated",
     "PromptVersionRecord",
     "TextDiff",

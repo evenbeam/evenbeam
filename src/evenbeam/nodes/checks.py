@@ -187,5 +187,6 @@ class LatencyProfileNode(Node):
                 ttft_n=len(firsts),
                 ttft_p50=Percentiles.of(firsts, 50) if firsts else None,
                 ttft_p95=Percentiles.of(firsts, 95) if firsts else None,
+                load_s=max(row.load_s for row in rows),
             )
         }

@@ -94,6 +94,7 @@ class GateSummarizer:
             ttft_n=latency.ttft_n,
             ttft_p50=latency.ttft_p50,
             ttft_p95=latency.ttft_p95,
+            load_s=latency.load_s,
         )
 
     @staticmethod

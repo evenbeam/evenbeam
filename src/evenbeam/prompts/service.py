@@ -1,21 +1,16 @@
 """The prompt store of a project: one place for the prompt lab, the
 Prompts page and the version form."""
 
-import hashlib
-import json
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from evenbeam.agents import RegistryService
 from evenbeam.audit import AuditLog
 from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
 from evenbeam.db.tables import (
-    AgentRow,
-    AgentVersionRow,
     ProjectRow,
     PromptRow,
     PromptVersionRow,
@@ -23,6 +18,7 @@ from evenbeam.db.tables import (
 )
 from evenbeam.errors import ConflictError, NotFoundError
 from evenbeam.projects import ProjectScope
+from evenbeam.prompt_library import PromptLibrary
 from evenbeam.prompt_text import PromptText as TemplateText
 from evenbeam.save_order import SaveOrder
 
@@ -33,9 +29,11 @@ from .models import (
     PromptDiff,
     PromptRecord,
     PromptText,
+    PromptUse,
     PromptVersionCreated,
     PromptVersionRecord,
 )
+from .uses import PromptUses
 
 
 class PromptStore:
@@ -59,25 +57,24 @@ class PromptStore:
                 .where(PromptRow.project_id.in_(ids), PromptRow.archived_at.is_(None))
                 .order_by(PromptRow.name)
             )
+            uses = await PromptUses.load(session, ids)
             return [
-                await self._record(session, prompt, project)
+                await self._record(session, prompt, project, uses)
                 for prompt, project in rows.tuples()
             ]
 
     async def get(self, principal: Principal, prompt_id: int) -> PromptDetail:
         async with self._database.session() as session:
             prompt, project = await self._open(session, principal, prompt_id)
-            record = await self._record(session, prompt, project)
+            uses = await PromptUses.load(session, [prompt.project_id])
+            record = await self._record(session, prompt, project, uses)
             versions = await session.scalars(
                 select(PromptVersionRow)
                 .where(PromptVersionRow.prompt_id == prompt.id)
                 .order_by(PromptVersionRow.number.desc())
             )
-            used = await self._used_by(session, prompt)
             history = [
-                await self._version_record(
-                    session, row, used.get((str(row.number), row.content_hash), [])
-                )
+                await self._version_record(session, row, uses.of(prompt, row))
                 for row in versions
             ]
             return PromptDetail(**record.model_dump(), history=history)
@@ -161,8 +158,7 @@ class PromptStore:
 
     @staticmethod
     def content_hash(system: str, template: str) -> str:
-        text = json.dumps({"system": system, "template": template}, sort_keys=True)
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+        return PromptLibrary.content_hash(system, template)
 
     @staticmethod
     def variables(template: str) -> list[str]:
@@ -199,7 +195,11 @@ class PromptStore:
         return row
 
     async def _record(
-        self, session: AsyncSession, prompt: PromptRow, project: str
+        self,
+        session: AsyncSession,
+        prompt: PromptRow,
+        project: str,
+        uses: PromptUses,
     ) -> PromptRecord:
         latest = await session.scalar(
             select(PromptVersionRow)
@@ -215,12 +215,13 @@ class PromptStore:
             name=prompt.name,
             description=prompt.description,
             created_at=prompt.created_at,
-            latest=await self._version_record(session, latest, []),
+            latest=await self._version_record(session, latest, uses.of(prompt, latest)),
             versions=latest.number,
+            uses=uses.of(prompt),
         )
 
     async def _version_record(
-        self, session: AsyncSession, row: PromptVersionRow, used_by: list[str]
+        self, session: AsyncSession, row: PromptVersionRow, uses: list[PromptUse]
     ) -> PromptVersionRecord:
         author = await session.get(UserRow, row.created_by) if row.created_by else None
         return PromptVersionRecord(
@@ -233,34 +234,9 @@ class PromptStore:
             note=row.note,
             created_by=author.username if author else None,
             created_at=row.created_at,
-            used_by=used_by,
+            used_by=[use.ref for use in uses],
+            uses=uses,
         )
-
-    async def _used_by(
-        self, session: AsyncSession, saved: PromptRow
-    ) -> dict[tuple[str, str], list[str]]:
-        """(prompt version, content hash) -> agent versions of the same
-        project with that prompt."""
-        rows = await session.execute(
-            select(ProjectRow.slug, AgentRow.slug, AgentVersionRow)
-            .join(AgentRow, AgentRow.project_id == ProjectRow.id)
-            .join(AgentVersionRow, AgentVersionRow.agent_id == AgentRow.id)
-            .where(AgentRow.project_id == saved.project_id)
-            .order_by(AgentVersionRow.created_at.desc())
-        )
-        used: dict[tuple[str, str], list[str]] = {}
-        for project, agent, version in rows.tuples():
-            prompt = version.spec.get("prompt") or {}
-            if prompt.get("name") != saved.name:
-                continue
-            key = (
-                str(prompt.get("version", "1")),
-                self.content_hash(prompt.get("system", ""), prompt.get("template", "")),
-            )
-            used.setdefault(key, []).append(
-                RegistryService.ref(project, agent, version.number)
-            )
-        return used
 
     @staticmethod
     async def _version(

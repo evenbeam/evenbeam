@@ -17,6 +17,8 @@ class TrialAnswer(BaseModel):
     output: str
     latency_s: float
     ttft_s: float | None = None
+    # Seconds until a cold model was in memory; not in the times above.
+    load_s: float = 0.0
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     # None: the gateway did not count the tokens.

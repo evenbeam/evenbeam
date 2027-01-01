@@ -11,7 +11,7 @@ from evenbeam.db import Database
 from evenbeam.db.tables import NodeRunRow, RunAnswerRow, RunRow
 from evenbeam.engine import AnswerLog, NodeRunStatus
 
-from .models import NodeRunRecord
+from .models import NodeAnswer, NodeRunRecord
 
 
 class AnswerStore(AnswerLog):
@@ -87,6 +87,26 @@ class AnswerStore(AnswerLog):
                 )
                 .on_conflict_do_nothing()
             )
+
+    async def read(
+        self, run_id: str, node_id: str, after: int, limit: int
+    ) -> list[NodeAnswer]:
+        """The answers of a node so far, in the order in which they came."""
+        async with self._database.session() as session:
+            rows = await session.scalars(
+                select(RunAnswerRow)
+                .where(
+                    RunAnswerRow.run_id == run_id,
+                    RunAnswerRow.node_id == node_id,
+                    RunAnswerRow.id > after,
+                )
+                .order_by(RunAnswerRow.id)
+                .limit(limit)
+            )
+            return [
+                NodeAnswer(id=row.id, item_id=row.item_id, rerun=row.rerun, row=row.row)
+                for row in rows
+            ]
 
     @staticmethod
     async def progress(

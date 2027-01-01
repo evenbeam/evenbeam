@@ -16,3 +16,10 @@ class AgentFailedError(StudioError):
 
     status = 502
     code = "agent_failed"
+
+
+class DocumentUnreadError(StudioError):
+    """The RAG lab did not give the text or the pieces of a document."""
+
+    status = 503
+    code = "document_unread"

@@ -50,6 +50,13 @@ class TestFleet:
         assert live["failed_newest"]["ref"] == "support/triage@v2"
         assert live["failed_newest"]["gate"]["verdict"] == "FAIL"
 
+        # As a candidate it waits for a person too.
+        gates.stage(bad, "candidate")
+        live = gates.admin.get("/api/v1/fleet").json()[0]
+        assert live["failed_newest"]["ref"] == "support/triage@v2"
+        assert live["failed_newest"]["stage"] == "candidate"
+        gates.stage(bad, "dev")
+
         # A new version without a gate: nothing failed yet.
         gates.version("other")
         (live,) = gates.admin.get("/api/v1/fleet").json()

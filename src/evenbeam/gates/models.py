@@ -241,6 +241,8 @@ class LatencySummary(BaseModel):
     ttft_n: int = 0
     ttft_p50: float | None = None
     ttft_p95: float | None = None
+    # The longest wait for a model that was not in memory; not in the times.
+    load_s: float = 0.0
 
 
 class CheckSummary(BaseModel):
@@ -376,6 +378,8 @@ class GateRunRecord(BaseModel):
     reused: bool = False
     # None for gates from before the inputs were recorded.
     resolved: ResolvedInputs | None = None
+    # The uploaded questions of the gate: "name@version".
+    dataset: str | None = None
     # None while the gate runs, or when it stopped before the gate node.
     summary: GateSummary | None = None
     # Tokens and cost of the model calls of the gate run (one gate only).
@@ -425,13 +429,21 @@ class GateSettings(BaseModel):
 
 class JudgeAgreement(BaseModel):
     """A judge counts only when it says the same as a person: at least
-    ``LEAST`` answers, and ``SHARE`` of them alike."""
+    ``LEAST`` answers, ``SHARE`` of them alike, and a ``KAPPA`` that luck does
+    not explain. A judge that always says good agrees often when most answers
+    are good, but its kappa is 0."""
 
     LEAST: ClassVar[int] = 10
     SHARE: ClassVar[float] = 0.8
+    # "Substantial" agreement: Landis and Koch, 1977.
+    KAPPA: ClassVar[float] = 0.6
 
     same: int = Field(ge=0)
     total: int = Field(ge=1, le=100)
+    # The answers that the person called good; None: a comparison before v1.1.
+    good: int | None = Field(None, ge=0)
+    # The answers that the person called bad and the judge called good.
+    missed: int | None = Field(None, ge=0)
     # The judge that these answers are about: a new one needs a new test.
     model: str = ""
     question: str = ""
@@ -440,7 +452,27 @@ class JudgeAgreement(BaseModel):
     def _check_counts(self) -> "JudgeAgreement":
         if self.same > self.total:
             raise ValueError("same cannot be more than total")
+        if self.good is not None and self.missed is not None:
+            too_strict = self.total - self.same - self.missed
+            if not 0 <= too_strict <= self.good or self.missed > self.total - self.good:
+                raise ValueError("the counts of good and bad answers do not fit")
         return self
+
+    @property
+    def kappa(self) -> float | None:
+        """Cohen's kappa: the agreement above luck. None: the person called
+        every answer good, or every answer bad, so nothing tells."""
+        if self.good is None or self.missed is None:
+            return None
+        if self.good in (0, self.total):
+            return None
+        too_strict = self.total - self.same - self.missed
+        judge_good = self.good - too_strict + self.missed
+        luck = (
+            self.good * judge_good
+            + (self.total - self.good) * (self.total - judge_good)
+        ) / self.total**2
+        return (self.same / self.total - luck) / (1 - luck)
 
     def problem(self, judge: JudgeCheck) -> str | None:
         """Why the judge may not decide yet; None: it may."""
@@ -452,6 +484,11 @@ class JudgeAgreement(BaseModel):
             return (
                 f"the judge said the same as you for {self.same} of {self.total}"
                 f" answers. It needs {math.ceil(self.SHARE * self.total)}"
+            )
+        if self.kappa is not None and self.kappa < self.KAPPA:
+            return (
+                "the judge does not tell good answers from bad ones well enough:"
+                f" kappa {self.kappa:.2f}, it needs {self.KAPPA}"
             )
         return None
 

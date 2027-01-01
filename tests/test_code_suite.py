@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from node_fakes import FakeChatClient
 from studio_client import StudioTestClient
 
 from evenbeam.client.labs import LabClient
@@ -106,10 +107,11 @@ class FakeReviewLab:
 
 class TestCodeGate:
     def test_reviewer_versions_pass_and_fail_on_the_golden_set(self, tmp_path):
-        lab = FakeReviewLab()
+        lab, chat = FakeReviewLab(), FakeChatClient({})
         catalog = StudioCatalog.build(
             {
                 "lab_client": lab.client(),
+                "chat_client": chat,
                 "datasets_dir": str(ROOT / "datasets"),
                 "uploads_dir": tmp_path / "uploads",
             }
@@ -147,6 +149,8 @@ class TestCodeGate:
         good, blind = verdicts["good"], verdicts["blind"]
         assert good["suite"] == "code@1"
         assert good["verdict"] == "PASS", good["summary"]
+        # The start of a local model is not in the time of its first answer.
+        assert chat.loaded == ["good", "blind"]
         rates = {rate["name"]: rate for rate in good["summary"]["rates"]}
         marked = sum(
             len(str(i["security_lines"]).split(","))

@@ -1,8 +1,10 @@
 """Does the judge say the same as a person?
 
 A judge goes into the gate after a lead looked at some answers of the last
-gate, said good or bad, and compared it with the judge.
+gate, said good or bad without the opinion of the judge, and compared both.
 """
+
+from itertools import chain
 
 from sqlalchemy import select
 
@@ -14,7 +16,7 @@ from evenbeam.db import Database
 from evenbeam.db.tables import AgentVersionRow, GateRunRow, NodeRunRow
 from evenbeam.errors import ConflictError, NotFoundError
 from evenbeam.judging import JudgedAnswer, JudgeSilentError, ModelJudge
-from evenbeam.nodes.payloads import Dataset, Predictions
+from evenbeam.nodes.payloads import Dataset, Prediction, Predictions
 from evenbeam.projects import ProjectScope
 from evenbeam.providers import ProviderService
 from evenbeam.quotas import QuotaService
@@ -25,7 +27,7 @@ from .models import JudgeOpinion, JudgeQuestion, JudgeSample, JudgeSamples
 class JudgeAgreementService:
     READ = "agent.read"
     ASK = "agent.update"
-    SAMPLES = 10
+    SAMPLES = 30
 
     def __init__(
         self,
@@ -84,8 +86,6 @@ class JudgeAgreementService:
             return JudgeSamples(gate_id=gate.id, samples=[])
         fields = {item.id: item.fields for item in dataset.items}
         rows = [answer for answer in answers.first_run() if answer.output]
-        # Evenly over the dataset: the first rows are often alike.
-        step = max(1, len(rows) // self.SAMPLES)
         return JudgeSamples(
             gate_id=gate.id,
             samples=[
@@ -95,9 +95,35 @@ class JudgeAgreementService:
                     expected=answer.expected,
                     answer=answer.output or "",
                 )
-                for answer in rows[::step][: self.SAMPLES]
+                for answer in self.choose(rows)
             ],
         )
+
+    @classmethod
+    def choose(cls, rows: list[Prediction]) -> list[Prediction]:
+        """Up to half of them do not have the expected words: a judge that
+        never sees a bad answer proves nothing. They come in the order of the
+        dataset, so the order does not tell which ones they are."""
+        other = [row for row in rows if not cls._expected_words(row)]
+        same = [row for row in rows if cls._expected_words(row)]
+        few = max(min(len(other), cls.SAMPLES // 2), cls.SAMPLES - len(same))
+        chosen = chain(
+            cls._evenly(other, few),
+            cls._evenly(same, cls.SAMPLES - min(few, len(other))),
+        )
+        ids = {row.item_id for row in chosen}
+        return [row for row in rows if row.item_id in ids]
+
+    @staticmethod
+    def _expected_words(row: Prediction) -> bool:
+        return (row.expected or "").casefold() in (row.output or "").casefold()
+
+    @staticmethod
+    def _evenly(rows: list[Prediction], count: int) -> list[Prediction]:
+        """Evenly over the dataset: the first rows are often alike."""
+        if len(rows) <= count:
+            return rows
+        return [rows[index * len(rows) // count] for index in range(count)]
 
     async def ask(
         self,

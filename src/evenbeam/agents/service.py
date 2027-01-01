@@ -35,8 +35,9 @@ from evenbeam.errors import (
     InvalidInputError,
     NotFoundError,
 )
-from evenbeam.flow import SearchStep
+from evenbeam.flow import ModelStep, SearchStep
 from evenbeam.projects import ProjectScope
+from evenbeam.prompt_library import PromptLibrary
 from evenbeam.save_order import SaveOrder
 
 from .evidence import ReleaseEvidence
@@ -454,6 +455,7 @@ class RegistryService:
             )
             session.add(version)
             await session.flush()
+            await self._keep_prompts(session, principal, agent, spec)
             ref = self.ref(row.slug, agent_slug, number)
             AuditLog.add(
                 session,
@@ -465,6 +467,19 @@ class RegistryService:
             )
             record = await self._version_record(session, row, agent, version)
             return VersionCreated(created=True, **record.model_dump())
+
+    @staticmethod
+    async def _keep_prompts(
+        session: AsyncSession, principal: Principal, agent: AgentRow, spec: VersionSpec
+    ) -> None:
+        """The prompts of a version are in the prompts of the project."""
+        library = PromptLibrary(session, agent.project_id, principal.user_id)
+        prompt = spec.prompt
+        await library.keep(prompt.name, prompt.system, prompt.template, prompt.version)
+        for step in spec.steps or []:
+            if isinstance(step, ModelStep):
+                name = f"{agent.slug}.{step.name}"
+                await library.keep(name, step.system, step.template)
 
     async def list_versions(
         self, principal: Principal, project: str | None, agent_slug: str

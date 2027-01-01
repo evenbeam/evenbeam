@@ -52,6 +52,10 @@ class QuestionDesk:
         self._chat = chat
         self._search = DocumentSearch(self._uploads_dir, lab_client)
 
+    @property
+    def search(self) -> DocumentSearch:
+        return self._search
+
     async def documents(
         self, session: AsyncSession, project_id: int, flow: AgentFlow
     ) -> dict[str, str]:
@@ -93,8 +97,11 @@ class QuestionDesk:
                 )
 
     async def _check_search(self, flow: AgentFlow) -> None:
-        if not flow.searches():
-            return
+        if flow.searches():
+            await self.check_lab()
+
+    async def check_lab(self) -> None:
+        """The document search runs in this installation."""
         needed = {CorpusReader.LAB}
         if off := await self._labs.turned_off(needed):
             raise InvalidInputError(LabDirectory.off_message(off))

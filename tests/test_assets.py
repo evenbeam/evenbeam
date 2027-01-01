@@ -217,6 +217,54 @@ class TestAssetApi:
         response = gates.admin.get(f"{ASSETS}/{asset['id']}/versions/1/rows")
         assert response.status_code == 422
 
+    def test_text_and_places_of_a_document(self, gates):
+        asset = self.upload(
+            gates.admin, kind="corpus", content=b"Refund in 30 days.\nNo refund later."
+        ).json()
+        url = f"{ASSETS}/{asset['id']}/versions/1/text"
+
+        text = gates.users["viewer"].get(url, params={"find": "refund", "limit": 6})
+
+        assert text.status_code == 200, text.text
+        assert text.json() == {
+            "characters": 35,
+            "offset": 0,
+            "text": "Refund",
+            "places": [0, 22],
+        }
+        rows = self.upload(gates.admin, name="rows").json()
+        wrong = gates.admin.get(f"{ASSETS}/{rows['id']}/versions/1/text")
+        assert wrong.status_code == 422
+
+    def test_pieces_that_an_agent_gets(self, gates):
+        asset = self.upload(
+            gates.admin, kind="corpus", content=b"Refund in 30 days.\nOther line."
+        ).json()
+
+        found = gates.admin.post(
+            f"{ASSETS}/{asset['id']}/versions/1/pieces", json={"question": "Refund?"}
+        )
+
+        assert found.status_code == 200, found.text
+        assert found.json() == {"pieces": ["Refund in 30 days."]}
+
+    def test_a_file_is_checked_without_an_upload(self, gates):
+        def check(name: str, content: bytes, kind: str, user=gates.admin):
+            return user.post(
+                f"{ASSETS}/check", data={"kind": kind}, files={"file": (name, content)}
+            )
+
+        rows = check("a.jsonl", Jsonl.tickets(), "dataset").json()
+        assert (rows["rows"], len(rows["sample"]), rows["text"]) == (3, 3, None)
+        text = check("a.txt", b"Refund policy.", "corpus").json()
+        assert (text["characters"], text["text"]) == (14, "Refund policy.")
+        bad = check("a.jsonl", b"{}\nnot json", "dataset")
+        assert bad.status_code == 422 and "line 2" in bad.text
+        names = [asset["name"] for asset in gates.admin.get(ASSETS).json()]
+        assert names == ["tickets"]
+        viewer = check("a.txt", b"Refund policy.", "corpus", gates.users["viewer"])
+        assert viewer.status_code == 200  # into the own project of the viewer
+
     def test_file_of_a_version(self, gates):
         asset = self.upload(
             gates.admin, kind="corpus", content=b"Refund policy."

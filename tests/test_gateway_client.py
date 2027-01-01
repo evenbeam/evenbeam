@@ -116,7 +116,7 @@ class TestStreamedChat:
             {
                 "choices": [],
                 "usage": {"prompt_tokens": 7, "completion_tokens": 2},
-                "x_evenbeam": {"upstream_s": 0.4, "first_token_s": 0.1},
+                "x_evenbeam": {"upstream_s": 0.4, "first_token_s": 0.1, "load_s": 6.5},
             },
         )
 
@@ -126,6 +126,7 @@ class TestStreamedChat:
         assert request["stream_options"] == {"include_usage": True}
         assert reply.output == "Hello"
         assert (reply.latency_s, reply.ttft_s) == (0.4, 0.1)
+        assert reply.load_s == 6.5
         assert (reply.prompt_tokens, reply.completion_tokens) == (7, 2)
 
     def test_without_gateway_times_the_client_measures(self):

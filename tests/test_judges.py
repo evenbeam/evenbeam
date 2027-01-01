@@ -88,6 +88,27 @@ class TestModelJudge:
         assert refused.status_code == 422
         assert "It needs 8" in refused.text
 
+    def test_a_judge_that_always_says_good_does_not_decide(self, gates):
+        """27 of 30 alike, but it let every bad answer through."""
+        body = {
+            "suite": "tickets",
+            "dataset": "tickets",
+            "judge": self.JUDGE,
+            "judge_agreement": {
+                "same": 27,
+                "total": 30,
+                "good": 27,
+                "missed": 3,
+                "model": self.JUDGE["model"],
+                "question": self.JUDGE["question"],
+            },
+        }
+        refused = gates.admin.put(SETTINGS, json=body)
+        assert refused.status_code == 422
+        assert "kappa 0.00" in refused.text
+        body["judge_agreement"] |= {"good": 20, "missed": 2}
+        assert gates.admin.put(SETTINGS, json=body).status_code == 200
+
     def test_judge_is_a_rate_of_the_gate(self, gates):
         self.choose(gates)
         good = gates.gate(gates.version("good"), suite="")
@@ -118,7 +139,10 @@ class TestModelJudge:
         assert gates.admin.get(f"{url}/samples").json()["samples"] == []
         gates.gate(gates.version("bad"))
         samples = gates.admin.get(f"{url}/samples").json()["samples"]
-        assert len(samples) == 10
+        assert len(samples) == 30
+        # "bad" is wrong for 35 of 75: half of the samples are such answers.
+        wrong = [s for s in samples if s["expected"] not in s["answer"]]
+        assert len(wrong) == 15
         assert samples[0]["fields"]["text"].startswith("ticket #")
         body = {
             "model": "judge",

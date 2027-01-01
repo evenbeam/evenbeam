@@ -54,6 +54,7 @@ class TrialService:
             output=reply.output,
             latency_s=reply.latency_s,
             ttft_s=reply.ttft_s,
+            load_s=reply.load_s,
             prompt_tokens=reply.prompt_tokens,
             completion_tokens=reply.completion_tokens,
             tokens_per_s=self._speed(reply),

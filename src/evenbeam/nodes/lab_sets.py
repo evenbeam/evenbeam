@@ -76,6 +76,8 @@ class LabSetNode(Node):
         kept = await context.answers.begin(
             context.run_id, self.node_id, len(dataset.items)
         )
+        if len(kept) < len(dataset.items):
+            await self.resources["chat_client"].load(model.model)
         rows = list(
             await asyncio.gather(
                 *(

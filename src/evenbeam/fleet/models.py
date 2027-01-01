@@ -10,11 +10,12 @@ from evenbeam.gates import GateRunRecord
 
 class FailedVersion(BaseModel):
     """The newest version of an agent when its last gate says FAIL and it is
-    not a candidate: no other row of the fleet shows it."""
+    not live, also when it is a candidate."""
 
     ref: str
     number: int
     model: str
+    stage: Stage
     gate: GateRunRecord
 
 

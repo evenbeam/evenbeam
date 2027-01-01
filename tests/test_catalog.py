@@ -112,6 +112,27 @@ class TestObservability:
         assert report["reachable"] is False
         assert report["rows"] == []
 
+    def test_only_an_admin_reads_the_use_of_the_platform(self, gates, monkeypatch):
+        async def metrics() -> str:
+            return METRICS
+
+        studio = gates.studio
+        monkeypatch.setattr(studio.chat_client, "metrics", metrics, raising=False)
+        gates.admin.post("/api/v1/projects", json={"slug": "secret", "name": "Secret"})
+        for project, calls in (("support", 5), ("secret", 7)):
+            gates.admin.portal.call(
+                studio.quotas.add, gates.project_id(project), calls, calls * 10
+            )
+
+        mine = gates.users["viewer"].get("/api/v1/observability").json()
+        every = gates.admin.get("/api/v1/observability").json()
+
+        assert mine["platform"] is False and mine["reachable"] is True
+        assert mine["projects"] == [{"project": "support", "requests": 5, "tokens": 50}]
+        assert (mine["rows"], mine["totals"], mine["runs"]) == ([], None, None)
+        assert every["platform"] is True and every["rows"][0]["model"] == "llama"
+        assert {use["project"] for use in every["projects"]} == {"support", "secret"}
+
     def test_histogram_quantile_in_the_last_bucket_is_its_lower_edge(self):
         histogram = Histogram()
         for bound, count in ((1.0, 1), (2.0, 1), (math.inf, 10)):

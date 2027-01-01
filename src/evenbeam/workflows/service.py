@@ -20,6 +20,7 @@ from evenbeam.db.tables import (
 from evenbeam.engine import Workflow, WorkflowFile
 from evenbeam.errors import ConflictError, NotFoundError
 from evenbeam.projects import ProjectScope
+from evenbeam.prompt_library import PromptLibrary
 from evenbeam.save_order import SaveOrder
 
 from .models import (
@@ -217,6 +218,16 @@ class WorkflowStore:
         )
         session.add(row)
         await session.flush()
+        library = PromptLibrary(session, workflow.project_id, principal.user_id)
+        for node in body.workflow.nodes:
+            if node.type == "prompt_template":
+                # A saved draft can have empty settings.
+                await library.keep(
+                    *(
+                        str(node.config.get(key) or "")
+                        for key in ("name", "system", "template", "version")
+                    )
+                )
         return row
 
     async def _record(

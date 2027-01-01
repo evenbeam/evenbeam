@@ -51,6 +51,7 @@ class FlowRunner:
             latency_s=sum(step.latency_s for step in steps),
             error=reason if failed else None,
             ttft_s=ttft_s,
+            load_s=sum(step.load_s for step in steps),
             steps=steps,
         )
 
@@ -102,6 +103,7 @@ class FlowRunner:
             model=step.model,
             output=reply.output,
             latency_s=reply.latency_s,
+            load_s=reply.load_s,
             prompt_tokens=reply.prompt_tokens,
             completion_tokens=reply.completion_tokens,
             cut=reply.cut,
