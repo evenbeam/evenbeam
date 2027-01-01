@@ -30,6 +30,8 @@ class Sealer:
         AuditRow.detail,
         NoteRow.body,
         RunRow.error,
+        RunRow.workflow,
+        RunRow.params,
         NodeRunRow.outputs,
         NodeRunRow.error_message,
         RunAnswerRow.row,

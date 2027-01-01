@@ -43,8 +43,9 @@ class RunRow(Base):
     workflow_name: Mapped[str] = mapped_column(String(200), index=True)
     # The workflow as it was when the run started, so a later edit of the
     # workflow does not change what the run shows.
-    workflow: Mapped[dict[str, Any]]
-    params: Mapped[dict[str, Any]]
+    # A question that somebody typed for a trial is in both.
+    workflow: Mapped[dict[str, Any]] = mapped_column(SealedJson)
+    params: Mapped[dict[str, Any]] = mapped_column(SealedJson)
     status: Mapped[str] = mapped_column(String(20), index=True)
     created_at: Mapped[datetime] = mapped_column(index=True)
     finished_at: Mapped[datetime | None]

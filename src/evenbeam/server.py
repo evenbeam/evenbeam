@@ -27,7 +27,7 @@ from evenbeam.database_errors import DatabaseErrors
 from evenbeam.db import Migrator, Sealer
 from evenbeam.engine import NodeCatalog
 from evenbeam.errors import ForbiddenError, StudioError
-from evenbeam.hardening import BodyLimit, SafeHeaders
+from evenbeam.hardening import BodyLimit, JsonLimit, SafeHeaders
 from evenbeam.routes import (
     AdminRoutes,
     AgentDatasetRoutes,
@@ -106,6 +106,7 @@ class StudioApp(StudioServices):
                 allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
                 expose_headers=["X-Total-Count"],
             )
+        app.add_middleware(JsonLimit)
         app.add_middleware(BodyLimit)
         app.add_middleware(SafeHeaders)
         app.add_exception_handler(StudioError, self._studio_error)

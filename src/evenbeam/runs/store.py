@@ -658,7 +658,12 @@ class RunStore:
             created_at=run.created_at,
             finished_at=run.finished_at,
             error=run.error,
-            workflow=Workflow.model_validate(run.workflow),
+            workflow=(
+                # The key file changed: the run stays in the list, without it.
+                Workflow(name=run.workflow_name, nodes=[])
+                if "unreadable" in run.workflow
+                else Workflow.model_validate(run.workflow)
+            ),
             params=run.params,
             nodes=[
                 NodeRunRecord(

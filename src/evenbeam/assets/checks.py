@@ -6,6 +6,7 @@ import json
 from typing import Any, ClassVar
 
 from evenbeam.errors import InvalidInputError
+from evenbeam.json_depth import JsonDepth
 from evenbeam.uploads.guard import UploadGuard
 from evenbeam.uploads.reader import UploadReader
 
@@ -132,16 +133,15 @@ class UploadRules:
             if not line.strip():
                 continue
             try:
-                rows.append(json.loads(line))
+                rows.append(JsonDepth.loads(line))
             except json.JSONDecodeError as error:
                 raise InvalidInputError(
                     f"line {number} is not valid JSON: {error.msg}",
                     details=[{"line": number}],
                 ) from None
-            except RecursionError:
+            except InvalidInputError as error:
                 raise InvalidInputError(
-                    f"line {number} has too many levels inside each other",
-                    details=[{"line": number}],
+                    f"line {number}: {error}", details=[{"line": number}]
                 ) from None
         return rows
 

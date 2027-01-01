@@ -103,6 +103,8 @@ Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 - Migrations 0016 and 0017.
 
 ### Security
+- A JSON text with more than 100 levels inside each other gets a clear refusal, in a request and in a file.
+- The workflow and the parameters of a run are encrypted in the database, as the answers are.
 - `API_DOCS=false` closes the pages `/docs`, `/redoc` and `/openapi.json`.
 - A judge gets every question, document and answer between marks that the text cannot
   close, with the rule not to follow it.

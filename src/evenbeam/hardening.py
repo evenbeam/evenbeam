@@ -4,7 +4,10 @@ import json
 from typing import ClassVar
 
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from .json_depth import JsonDepth
 
 
 class BodyLimit:
@@ -75,6 +78,51 @@ class _CountedBody:
             return
         self.answered = True
         await self._send(message)
+
+
+class JsonLimit:
+    """Refuses a JSON request that is nested too deep."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or "json" not in Headers(scope=scope).get(
+            "content-type", ""
+        ):
+            await self._app(scope, receive, send)
+            return
+        # FastAPI keeps the whole body of a JSON request in the memory too.
+        body, more = bytearray(), True
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":
+                return  # the caller went away
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+        if JsonDepth.is_deep(body.decode("utf-8", "replace")):
+            error = {
+                "code": "invalid_input",
+                "message": JsonDepth.MESSAGE,
+                "details": [],
+            }
+            await JSONResponse({"error": error}, 422)(scope, receive, send)
+            return
+        await self._app(scope, _Again(bytes(body), receive).receive, send)
+
+
+class _Again:
+    """Gives a body that was read one time more."""
+
+    def __init__(self, body: bytes, receive: Receive) -> None:
+        self._body: bytes | None = body
+        self._receive = receive
+
+    async def receive(self) -> Message:
+        if self._body is None:
+            return await self._receive()
+        body, self._body = self._body, None
+        return {"type": "http.request", "body": body, "more_body": False}
 
 
 class SafeHeaders:
