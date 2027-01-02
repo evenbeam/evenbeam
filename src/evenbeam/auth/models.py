@@ -86,7 +86,7 @@ class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=1024)
     # With the two-step sign-in: the code of the app, or a recovery code.
-    code: str | None = Field(default=None, max_length=20)
+    code: str | None = Field(default=None, max_length=40)
 
 
 class PasswordConfirm(BaseModel):
@@ -94,7 +94,7 @@ class PasswordConfirm(BaseModel):
 
 
 class TwoStepCode(BaseModel):
-    code: str = Field(min_length=6, max_length=20)
+    code: str = Field(min_length=6, max_length=40)
 
 
 class TwoStepStart(BaseModel):

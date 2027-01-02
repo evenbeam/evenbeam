@@ -222,9 +222,8 @@ class TestProjectWrites:
         # The buttons of a gate and a run read the rights by project.
         rights = world["carol"].get("/api/v1/me").json()["project_permissions"]
         assert "run.stop" in rights["refund-live"]
-        assert (
-            "refund-live"
-            not in (world["vic"].get("/api/v1/me").json()["project_permissions"])
+        assert "refund-live" not in (
+            world["vic"].get("/api/v1/me").json()["project_permissions"]
         )
 
     def test_personal_project_and_counts(self, world):

@@ -1,6 +1,7 @@
 """The second step of the sign-in: a code of an app, or a recovery code."""
 
 import secrets
+import textwrap
 from typing import ClassVar, Self
 
 from pydantic import BaseModel
@@ -68,6 +69,7 @@ class TwoStep(BaseModel):
 
     def new_recovery_codes(self) -> list[str]:
         """The user sees them one time."""
-        codes = [secrets.token_hex(5) for _ in range(self.RECOVERY_CODES)]
+        # 80 bits: nobody finds a code from its digest, also not in a stolen copy.
+        codes = [secrets.token_hex(10) for _ in range(self.RECOVERY_CODES)]
         self.recovery = [Tokens.digest(code) for code in codes]
-        return [f"{code[:5]}-{code[5:]}" for code in codes]
+        return ["-".join(textwrap.wrap(code, 5)) for code in codes]

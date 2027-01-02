@@ -124,9 +124,11 @@ class AccessWorld:
             api.post(
                 "/api/v1/assets",
                 params=here,
-                data={"kind": kind, "name": name, "suite": "tickets"}
-                if kind == "dataset"
-                else {"kind": kind, "name": name},
+                data=(
+                    {"kind": kind, "name": name, "suite": "tickets"}
+                    if kind == "dataset"
+                    else {"kind": kind, "name": name}
+                ),
                 files={"file": file},
             )
         )

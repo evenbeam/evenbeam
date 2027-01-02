@@ -294,7 +294,7 @@ class FakeGatewayAdmin:
                     key_env="GROQ_API_KEY",
                     key_set=True,
                     key_source="app" if "groq" in self.keys else "env",
-                    allowed="api.groq.com" in self.allowlist,
+                    allowed=any(host == "api.groq.com" for host in self.allowlist),
                 ),
                 ProviderStatus(
                     name="ollama",
