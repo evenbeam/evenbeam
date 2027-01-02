@@ -9,8 +9,9 @@ from evenbeam.runs import CeleryLauncher
 
 class StudioCelery:
     NIGHTLY_TASK = "studio.nightly_gates"
+    KEEPING_TASK = "studio.keeping"
     REAP_TASK = "studio.reap_runs"
-    REAP_EVERY_S = 300.0
+    REAP_EVERY_S = 60.0
 
     @classmethod
     def create(cls, config: StudioConfig) -> Celery:
@@ -30,7 +31,15 @@ class StudioCelery:
             beat_schedule={
                 "nightly-gates": {
                     "task": cls.NIGHTLY_TASK,
-                    "schedule": crontab(minute=0, hour=config.nightly_hour_utc),
+                    # Each hour: the task runs the check in the hour that
+                    # the admin set, so a change needs no restart.
+                    "schedule": crontab(minute=0),
+                    "options": {"queue": "runs"},
+                },
+                # Deletes what is older than the admin wants to keep.
+                "keeping": {
+                    "task": cls.KEEPING_TASK,
+                    "schedule": crontab(hour=1, minute=30),
                     "options": {"queue": "runs"},
                 },
                 # Closes runs whose worker died (see RunRunner.reap).

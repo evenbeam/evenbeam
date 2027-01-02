@@ -2,6 +2,7 @@
 
 import asyncio
 
+import httpx
 import pytest
 from gate_setup import GateStudio
 
@@ -66,6 +67,41 @@ class TestProviderPage:
     def test_negative_price_is_refused(self, gates):
         body = {"prices": [{"provider": "groq", "input_per_million": -1}]}
         assert gates.admin.put(f"{ADMIN}/prices", json=body).status_code == 422
+
+    @pytest.mark.parametrize(
+        ("shown", "names"), [(False, ["groq"]), (True, ["groq", "fake"])]
+    )
+    def test_the_fake_provider_is_for_tests_only(self, shown, names):
+        providers = [
+            {"name": "groq", "kind": "openai_compat", "local": False},
+            {"name": "fake", "kind": "mock", "local": True},
+        ]
+        for item in providers:
+            item |= {"host": "", "key_env": "", "key_set": True, "allowed": True}
+        models = [
+            {
+                "name": f"m-{p['name']}",
+                "provider": p["name"],
+                "model": "",
+                "added": False,
+            }
+            for p in providers
+        ]
+        body = {
+            "egress_mode": "allowlist",
+            "allowlist": [],
+            "providers": providers,
+            "models": models,
+        }
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+        client = GatewayAdminClient(
+            "http://gateway", "key", transport, test_models=shown
+        )
+
+        report = asyncio.run(client.providers())
+
+        assert [item.name for item in report.providers] == names
+        assert [item.name for item in report.models] == [f"m-{name}" for name in names]
 
     def test_key_file_is_read_and_a_missing_key_is_a_clear_error(self, tmp_path):
         key_file = tmp_path / "studio-admin.env"

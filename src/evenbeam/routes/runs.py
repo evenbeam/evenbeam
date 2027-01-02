@@ -4,7 +4,9 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from evenbeam.auth import Authenticator
+from evenbeam.engine import RunStatus
 from evenbeam.runs import (
+    NodeAnswer,
     QueuedRun,
     RunAccepted,
     RunComparison,
@@ -55,10 +57,36 @@ class RunRoutes:
             "/{run_id}/stop", self.stop_run, methods=["POST"], response_model=RunRecord
         )
         self.router.add_api_route(
+            "/{run_id}/pause",
+            self.pause_run,
+            methods=["POST"],
+            response_model=RunRecord,
+        )
+        self.router.add_api_route(
+            "/{run_id}/resume",
+            self.resume_run,
+            methods=["POST"],
+            status_code=202,
+            response_model=RunAccepted,
+        )
+        self.router.add_api_route(
+            "/{run_id}/continue",
+            self.continue_run,
+            methods=["POST"],
+            status_code=202,
+            response_model=RunAccepted,
+        )
+        self.router.add_api_route(
             "/{run_id}/version-spec",
             self.version_spec,
             methods=["GET"],
             response_model=VersionSpecDraft,
+        )
+        self.router.add_api_route(
+            "/{run_id}/nodes/{node_id}/answers",
+            self.node_answers,
+            methods=["GET"],
+            response_model=list[NodeAnswer],
         )
         self.router.add_api_route(
             "/{run_id}/events",
@@ -86,13 +114,14 @@ class RunRoutes:
         offset: int = Query(default=0, ge=0),
         workflow_id: int | None = None,
         project: str | None = None,
+        status: RunStatus | None = None,
     ) -> list[RunSummary]:
         """The newest runs of ``?project=`` (without it, of every project);
         with ``workflow_id``, only the runs of that saved workflow. The
         X-Total-Count header has the count of all that match."""
         principal = await self._auth.principal(request)
         ids = await self._service.project_ids(principal, project)
-        page = await self._service.list(limit, workflow_id, ids, offset)
+        page = await self._service.list(limit, workflow_id, ids, offset, status)
         response.headers["X-Total-Count"] = str(page.total)
         return page.runs
 
@@ -119,11 +148,46 @@ class RunRoutes:
         """Stop a queued or running run; 409 when it has already ended."""
         return await self._service.stop_run(await self._auth.principal(request), run_id)
 
+    async def pause_run(self, run_id: str, request: Request) -> RunRecord:
+        """Hold a queued or running run; it keeps its answers. 409 when it
+        does not run."""
+        return await self._service.pause_run(
+            await self._auth.principal(request), run_id
+        )
+
+    async def resume_run(self, run_id: str, request: Request) -> RunAccepted:
+        """Let a paused run go on, with the same id; 409 when it is not
+        paused, or when its dataset changed."""
+        return await self._service.resume_run(
+            await self._auth.principal(request), run_id
+        )
+
+    async def continue_run(self, run_id: str, request: Request) -> RunAccepted:
+        """Start a new run with the answers of one that stopped or failed;
+        409 when it has none, or when its dataset changed."""
+        return await self._service.continue_run(
+            await self._auth.principal(request), run_id
+        )
+
     async def version_spec(self, run_id: str, request: Request) -> VersionSpecDraft:
         """An agent version spec from the model, prompt and RAG nodes of a run;
         ``missing`` names what the run does not have."""
         await self._readable(request, run_id)
         return await self._service.version_spec(run_id)
+
+    async def node_answers(
+        self,
+        run_id: str,
+        node_id: str,
+        request: Request,
+        after: int = Query(default=0, ge=0),
+        limit: int = Query(default=500, ge=1, le=1000),
+    ) -> list[NodeAnswer]:
+        """The answers of a node in a run that did not succeed (yet), after
+        the answer with the id ``after``. A run that succeeded has them in
+        the output of the node."""
+        await self._readable(request, run_id)
+        return await self._service.node_answers(run_id, node_id, after, limit)
 
     async def stream_events(self, run_id: str, request: Request) -> StreamingResponse:
         """Live progress as server-sent events (snapshot, node events,

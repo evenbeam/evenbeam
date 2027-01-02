@@ -3,7 +3,7 @@ project. There is no delete: every version of every asset stays."""
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +12,7 @@ from evenbeam.auth import AccessPolicy, Principal, ProjectRole, Role
 from evenbeam.db import Database
 from evenbeam.db.tables import (
     AgentRow,
+    AgentVersionRow,
     AssetRow,
     MembershipRow,
     ProjectMemberRow,
@@ -131,6 +132,8 @@ class ProjectService:
                     raise ConflictError(
                         "your first personal project cannot be archived"
                     )
+                if body.archived:
+                    await self._check_nothing_live(session, project)
                 project.archived_at = datetime.now(UTC) if body.archived else None
             if body.name is not None:
                 project.name = body.name
@@ -146,6 +149,22 @@ class ProjectService:
             )
             await session.flush()
             return await self._record(session, project, principal)
+
+    @staticmethod
+    async def _check_nothing_live(session: AsyncSession, project: ProjectRow) -> None:
+        """The night check leaves an archived project out, so a live agent
+        in it would answer without any check."""
+        live = await session.scalars(
+            select(AgentRow.slug)
+            .join(AgentVersionRow, AgentVersionRow.agent_id == AgentRow.id)
+            .where(
+                AgentRow.project_id == project.id,
+                AgentVersionRow.stage == "production",
+            )
+            .order_by(AgentRow.slug)
+        )
+        if agents := ", ".join(live):
+            raise ConflictError(f"retire the live versions first: {agents}")
 
     # ----------------------------------------------------------- activity
 
@@ -241,6 +260,12 @@ class ProjectService:
                 )
             if removed is None:
                 raise NotFoundError(f"'{username}' is not a member of project '{slug}'")
+            # An owner answers for the agent, so it goes to who removes them.
+            await session.execute(
+                update(AgentRow)
+                .where(AgentRow.project_id == project.id, AgentRow.owner_id == user.id)
+                .values(owner_id=principal.user_id)
+            )
             AuditLog.add(
                 session,
                 principal.user_id,
@@ -313,6 +338,20 @@ class ProjectService:
             )
         return sorted(members.values(), key=lambda member: member.username)
 
+    @staticmethod
+    async def _leads(session: AsyncSession, project: ProjectRow) -> list[str]:
+        names = await session.scalars(
+            select(UserRow.username)
+            .join(MembershipRow, MembershipRow.user_id == UserRow.id)
+            .where(
+                MembershipRow.team_id == project.team_id,
+                MembershipRow.role == "lead",
+                UserRow.is_active.is_(True),
+            )
+            .order_by(UserRow.username)
+        )
+        return list(names)
+
     async def _record(
         self, session: AsyncSession, project: ProjectRow, principal: Principal
     ) -> ProjectRecord:
@@ -322,7 +361,9 @@ class ProjectService:
             if project.owner_user_id
             else None
         )
+        member = self._scope.opens(principal, project, team)
         return ProjectRecord(
+            ask=[] if member else await self._leads(session, project),
             slug=project.slug,
             name=project.name,
             description=project.description,
@@ -331,7 +372,7 @@ class ProjectService:
             owner=owner.username if owner else None,
             archived=project.archived_at is not None,
             created_at=project.created_at,
-            member=self._scope.opens(principal, project, team),
+            member=member,
             role=ProjectScope.role(principal, project, team),
             counts=ProjectCounts(
                 agents=await ProjectService._count(session, project, AgentRow),
@@ -351,5 +392,13 @@ class ProjectService:
         return await session.scalar(
             select(func.count())
             .select_from(table)
-            .where(table.project_id == project.id, *where)
+            .where(
+                table.project_id == project.id,
+                *(
+                    [table.archived_at.is_(None)]
+                    if hasattr(table, "archived_at")
+                    else []
+                ),
+                *where,
+            )
         )

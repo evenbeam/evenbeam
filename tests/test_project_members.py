@@ -167,6 +167,24 @@ class TestProjectKeys:
         created = ci.post("/api/v1/agents", params={"project": "support"}, json=other)
         assert created.status_code == 403
 
+    @pytest.mark.parametrize("scope", [{}, {"project": "support"}])
+    def test_key_does_not_manage_keys(self, team, scope):
+        team.give("support", "can", "engineer")
+        made = team["can"].post("/api/v1/me/api-keys", json={"name": "other"}).json()
+        ci = self.key(team["can"], **scope)
+
+        path = "/api/v1/me/api-keys"
+        assert ci.post(path, json={"name": "more"}).status_code == 403
+        assert ci.get(path).status_code == 403
+        assert ci.delete(f"{path}/{made['prefix']}").status_code == 403
+        assert len(team["can"].get(path).json()) == 2
+        assert team["can"].delete(f"{path}/{made['prefix']}").status_code == 204
+
+    def test_key_has_no_session_to_end(self, team):
+        team.give("support", "can", "engineer")
+        ci = self.key(team["can"], project="support")
+        assert ci.post("/api/v1/auth/logout").status_code == 403
+
     def test_key_cannot_have_more_than_the_user(self, team):
         team.give("support", "murat", "reviewer")
 

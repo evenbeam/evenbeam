@@ -65,6 +65,7 @@ class TestSpecReferences:
         ).json()
         spec = {
             **SPEC,
+            "prompt": {"name": "triage", "template": "{context} Ticket: {text}"},
             "prompt_ref": prompt["latest"]["id"],
             "corpus_ref": corpus["latest"]["sha256"],
             "rag": {"chunk_size": 200, "chunk_overlap": 20},
@@ -86,7 +87,13 @@ class TestSpecReferences:
         ("extra", "message"),
         [
             ({"prompt_ref": 999}, "prompt_ref 999"),
-            ({"corpus_ref": "b" * 64}, "corpus_ref"),
+            (
+                {
+                    "corpus_ref": "b" * 64,
+                    "prompt": {"name": "triage", "template": "{context} {text}"},
+                },
+                "corpus_ref",
+            ),
         ],
     )
     def test_unknown_reference_is_422(self, gates, extra, message):
@@ -315,7 +322,8 @@ class TestResolvedInputs:
         assert resolved["candidate"] == {
             "name": "good",
             "provider": None,
-            "upstream": "good",
+            # Unknown, and not the alias: a changed alias must be visible.
+            "upstream": None,
             "digest": None,
         }
 

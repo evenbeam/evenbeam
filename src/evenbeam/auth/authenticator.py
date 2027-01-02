@@ -2,8 +2,12 @@
 
 from fastapi import Request, Response
 
-from evenbeam.errors import CsrfError, UnauthenticatedError
+from evenbeam.errors import (
+    CsrfError,
+    UnauthenticatedError,
+)
 
+from .confirmation import Confirmation
 from .credentials import Tokens
 from .models import Principal, SessionGrant
 from .service import AuthService
@@ -27,6 +31,12 @@ class Authenticator:
         self._secure = secure_cookies
 
     async def principal(self, request: Request) -> Principal:
+        principal = await self._principal(request)
+        # For the audit entry of a refused request.
+        request.state.principal = principal
+        return principal
+
+    async def _principal(self, request: Request) -> Principal:
         header = request.headers.get("authorization", "")
         scheme, _, credential = header.partition(" ")
         if scheme.lower() == "bearer" and credential.strip():
@@ -40,6 +50,12 @@ class Authenticator:
             sent = request.headers.get(self.CSRF_HEADER, "")
             if not sent or not Tokens.same(sent, principal.csrf_token or ""):
                 raise CsrfError()
+        return principal
+
+    async def confirmed(self, request: Request) -> Principal:
+        """For an action that is hard to undo or gives access."""
+        principal = await self.principal(request)
+        Confirmation.require(principal)
         return principal
 
     def set_cookies(self, response: Response, grant: SessionGrant) -> None:

@@ -10,7 +10,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.assets.models import (
@@ -24,6 +24,7 @@ from evenbeam.auth import AccessPolicy, Principal
 from evenbeam.db import Database
 from evenbeam.db.tables import (
     AssetRow,
+    AssetVersionRow,
     CandidateRow,
     ProjectRow,
     TraceImportRow,
@@ -49,12 +50,17 @@ from .models import (
     CandidateUpdate,
     FieldMapping,
     ImportDetail,
+    ImportedRecord,
+    ImportedRecords,
     ImportMapped,
     ImportRecord,
+    RecordSearch,
+    RowPlace,
     TraceFormat,
     TraceReadReport,
     TraceRecord,
 )
+from .personal_data import PersonalData
 from .readers import TraceReaders
 
 
@@ -130,7 +136,10 @@ class TraceImportService:
             ids = await self._scope.ids(session, principal, project)
             rows = await session.scalars(
                 select(TraceImportRow)
-                .where(TraceImportRow.project_id.in_(ids))
+                .where(
+                    TraceImportRow.project_id.in_(ids),
+                    TraceImportRow.archived_at.is_(None),
+                )
                 .order_by(TraceImportRow.id.desc())
             )
             return [await self._record(session, row) for row in rows]
@@ -165,9 +174,25 @@ class TraceImportService:
                     )
                 )
             )
+            free = await self._left_behind(session, row.project_id)
             created = duplicates = 0
+            # The same question and answer, seen two times, is one candidate.
+            same_text: set[str] = set()
             for trace in report.records:
+                fields = mapper.row(trace).fields
+                if self.fields_hash(fields) in same_text:
+                    duplicates += 1
+                    continue
+                same_text.add(self.fields_hash(fields))
                 content_hash = self.content_hash(trace)
+                if content_hash in free:
+                    old = free.pop(content_hash)
+                    old.import_id = import_id
+                    old.fields = fields
+                    old.status = CandidateStatus.PENDING.value
+                    old.reviewed_by = old.reviewed_at = None
+                    created += 1
+                    continue
                 if content_hash in known:
                     duplicates += 1
                     continue
@@ -177,7 +202,7 @@ class TraceImportService:
                         import_id=import_id,
                         project_id=row.project_id,
                         trace_id=trace.trace_id[:255],
-                        fields=mapper.row(trace).fields,
+                        fields=fields,
                         status=CandidateStatus.PENDING.value,
                         content_hash=content_hash,
                     )
@@ -213,6 +238,62 @@ class TraceImportService:
             names = await self._usernames(session, {r.reviewed_by for r in rows})
         return [self._candidate(row, names) for row in rows]
 
+    async def records(
+        self,
+        principal: Principal,
+        import_id: int,
+        wanted: RecordSearch,
+    ) -> ImportedRecords:
+        """One page of the records, with the dataset that took each one."""
+        async with self._database.session() as session:
+            await self._open(session, principal, import_id)
+            query = select(CandidateRow).where(CandidateRow.import_id == import_id)
+            if wanted.status is not None:
+                query = query.where(CandidateRow.status == wanted.status.value)
+            rows = list(await session.scalars(query.order_by(CandidateRow.id)))
+            text = self._plain(wanted.search.strip())
+            # The database keeps letters such as "ş" escaped: compare here.
+            found = [row for row in rows if text in self._text(row)]
+            page = found[wanted.offset : wanted.offset + wanted.limit]
+            names = await self._usernames(session, {r.reviewed_by for r in page})
+            places = await self._places(session, {r.dataset_version_id for r in page})
+        return ImportedRecords(
+            total=len(found),
+            records=[
+                ImportedRecord(
+                    **self._candidate(row, names).model_dump(),
+                    place=places.get(row.dataset_version_id),
+                )
+                for row in page
+            ],
+        )
+
+    @classmethod
+    def _text(cls, row: CandidateRow) -> str:
+        values = json.dumps(list(row.fields.values()), ensure_ascii=False)
+        return cls._plain(f"{row.trace_id} {values}")
+
+    @staticmethod
+    def _plain(text: str) -> str:
+        """Lower case, where "İ", "I" and "ı" are all "i"."""
+        return text.casefold().replace("\u0307", "").replace("ı", "i")
+
+    @staticmethod
+    async def _places(
+        session: AsyncSession, ids: set[int | None]
+    ) -> dict[int | None, RowPlace]:
+        rows = await session.execute(
+            select(AssetVersionRow, AssetRow.name)
+            .join(AssetRow, AssetRow.id == AssetVersionRow.asset_id)
+            .where(AssetVersionRow.id.in_([i for i in ids if i is not None]))
+        )
+        return {
+            version.id: RowPlace(
+                dataset_id=version.asset_id, name=name, number=version.number
+            )
+            for version, name in rows.tuples()
+        }
+
     async def update(
         self, principal: Principal, candidate_id: int, body: CandidateUpdate
     ) -> CandidateRecord:
@@ -228,7 +309,7 @@ class TraceImportService:
                 ) from None
             if row.status == CandidateStatus.ACCEPTED.value:
                 raise ConflictError(
-                    f"candidate {candidate_id} is in a dataset; edit the dataset"
+                    f"candidate {candidate_id} is in a dataset. Edit the dataset"
                 )
             if body.fields is not None:
                 if set(body.fields) != set(row.fields):
@@ -254,9 +335,48 @@ class TraceImportService:
             imported = await self._open(session, principal, import_id, write=True)
             project = await session.get(ProjectRow, imported.project_id)
             project_slug = project.slug
-            rows = await self._pending(session, import_id, body.candidate_ids)
             if body.dataset_id is not None:
                 await self._same_project(session, body.dataset_id, imported)
+        rows = await self._claim(import_id, body.candidate_ids)
+        try:
+            return await self._keep(principal, project_slug, body, rows)
+        except BaseException:
+            await self._release(body.candidate_ids)
+            raise
+
+    async def _claim(self, import_id: int, ids: "list[int]") -> "list[CandidateRow]":
+        """Take the candidates, so a second person cannot accept them too."""
+        async with self._database.session() as session, session.begin():
+            await session.execute(
+                select(CandidateRow.id)
+                .where(CandidateRow.id.in_(ids))
+                .order_by(CandidateRow.id)
+                .with_for_update()
+            )
+            rows = await self._pending(session, import_id, ids)
+            for row in rows:
+                row.status = CandidateStatus.ACCEPTED.value
+            return rows
+
+    async def _release(self, ids: "list[int]") -> None:
+        async with self._database.session() as session, session.begin():
+            await session.execute(
+                update(CandidateRow)
+                .where(
+                    CandidateRow.id.in_(ids),
+                    CandidateRow.dataset_version_id.is_(None),
+                    CandidateRow.status == CandidateStatus.ACCEPTED.value,
+                )
+                .values(status=CandidateStatus.PENDING.value)
+            )
+
+    async def _keep(
+        self,
+        principal: Principal,
+        project_slug: str,
+        body: AcceptCandidates,
+        rows: "list[CandidateRow]",
+    ) -> AcceptResult:
         content = [row.fields for row in rows]
         if body.dataset_id is not None:
             version = await self._assets.append_rows(
@@ -303,6 +423,11 @@ class TraceImportService:
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def fields_hash(fields: dict[str, Any]) -> str:
+        canonical = json.dumps(fields, sort_keys=True, default=str)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
     def _read(self, row: TraceImportRow) -> TraceReadReport:
         trace_format = TraceFormat(row.format)
         content = self._storage.read(row.sha256, self.media_type(trace_format))
@@ -314,6 +439,9 @@ class TraceImportService:
             paths=RecordPaths.found(report.records[:50]),
             samples=report.records[: self.SAMPLES],
             skipped_records=report.skipped[: self.SKIPPED_SHOWN],
+            personal_data=PersonalData.count(
+                [record.model_dump_json() for record in report.records]
+            ),
         )
 
     async def _open(
@@ -325,7 +453,7 @@ class TraceImportService:
     ) -> TraceImportRow:
         """The import; 404 when the user does not see its project."""
         row = await session.get(TraceImportRow, import_id)
-        if row is None:
+        if row is None or row.archived_at is not None:
             raise NotFoundError(f"import {import_id} does not exist")
         project = await session.get(ProjectRow, row.project_id)
         try:
@@ -367,6 +495,23 @@ class TraceImportService:
                 )
             rows.append(row)
         return rows
+
+    @staticmethod
+    async def _left_behind(
+        session: AsyncSession, project_id: int
+    ) -> dict[str, CandidateRow]:
+        """Candidates of archived imports that went into no dataset. The same
+        record in a new file takes them over."""
+        rows = await session.scalars(
+            select(CandidateRow)
+            .join(TraceImportRow, TraceImportRow.id == CandidateRow.import_id)
+            .where(
+                CandidateRow.project_id == project_id,
+                CandidateRow.status != CandidateStatus.ACCEPTED.value,
+                TraceImportRow.archived_at.is_not(None),
+            )
+        )
+        return {row.content_hash: row for row in rows}
 
     @staticmethod
     async def _same_project(
@@ -420,6 +565,13 @@ class TraceImportService:
             .all()
         )
         names = await self._usernames(session, {row.created_by})
+        datasets = await session.scalars(
+            select(AssetRow.name)
+            .join(AssetVersionRow, AssetVersionRow.asset_id == AssetRow.id)
+            .join(CandidateRow, CandidateRow.dataset_version_id == AssetVersionRow.id)
+            .where(CandidateRow.import_id == row.id)
+            .distinct()
+        )
         return ImportRecord(
             id=row.id,
             project=project.slug,
@@ -432,4 +584,5 @@ class TraceImportService:
             created_by=names.get(row.created_by) if row.created_by else None,
             created_at=row.created_at,
             counts=CandidateCounts(**counts),
+            datasets=sorted(datasets),
         )

@@ -3,14 +3,16 @@
 import os
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 class StudioConfig(BaseModel):
     # SQLite needs no server, so studio-core also starts alone. The platform
     # stack sets a PostgreSQL URL (postgresql+asyncpg://...).
     database_url: str = "sqlite+aiosqlite:///./studio.db"
-    cors_origins: list[str] = ["http://localhost:5173", "http://localhost:3000"]
+    # Other origins that may call the API with the session of a user. None:
+    # the UI and `npm run dev` have the API on their own origin.
+    cors_origins: list[str] = []
     # Folder that dataset_loader reads from; paths outside it are refused.
     datasets_dir: str = "datasets"
     suites_dir: str = "suites"
@@ -19,6 +21,8 @@ class StudioConfig(BaseModel):
     uploads_dir: str = "uploads"
     # True behind HTTPS: the browser then sends the cookies only over TLS.
     cookie_secure: bool = False
+    # The pages /docs, /redoc and /openapi.json. They need no sign-in.
+    api_docs: bool = True
     # The first platform admin, created at start when no user exists.
     admin_username: str | None = None
     admin_password: str | None = None
@@ -36,6 +40,18 @@ class StudioConfig(BaseModel):
     max_running: int = 4
     max_running_per_project: int = 2
 
+    @field_validator("cors_origins")
+    @classmethod
+    def _named_origins(cls, origins: list[str]) -> list[str]:
+        """Each origin has a name: "*" gives every website the session."""
+        for origin in origins:
+            if "*" in origin or not origin.startswith(("http://", "https://")):
+                raise ValueError(
+                    f"CORS_ALLOWED_ORIGINS: {origin!r} is not an address such as "
+                    "https://studio.example.com"
+                )
+        return origins
+
     @classmethod
     def from_env(cls) -> "StudioConfig":
         config = cls()
@@ -49,6 +65,11 @@ class StudioConfig(BaseModel):
             "1",
             "true",
             "yes",
+        }
+        config.api_docs = os.getenv("API_DOCS", "true").lower() not in {
+            "0",
+            "false",
+            "no",
         }
         config.admin_username = os.getenv("STUDIO_ADMIN_USERNAME") or None
         config.admin_password = os.getenv("STUDIO_ADMIN_PASSWORD") or None

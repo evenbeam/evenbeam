@@ -7,7 +7,9 @@ unchanged, and the run store saves them as JSON.
 from typing import Any
 
 from evenbeam_sdk.stats.gate_models import CheckResult, Verdict
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from evenbeam.flow.models import StepResult
 
 
 class DatasetItem(BaseModel):
@@ -54,9 +56,15 @@ class Prediction(BaseModel):
     expected: str | None
     latency_s: float | None
     ttft_s: float | None = None
+    # Seconds until a cold model was in memory; not in the times above.
+    load_s: float = 0.0
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    # The answer reached ``max_tokens``: its end is missing.
+    cut: bool = False
     error: str | None = None
+    # What each step of a flow gave; empty for one single call.
+    steps: list[StepResult] = Field(default_factory=list)
 
 
 class Predictions(BaseModel):
@@ -105,6 +113,8 @@ class Latency(BaseModel):
     ttft_n: int = 0
     ttft_p50: float | None = None
     ttft_p95: float | None = None
+    # The longest wait for a cold model. No time above has it.
+    load_s: float = 0.0
 
 
 class Scores(BaseModel):

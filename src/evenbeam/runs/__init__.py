@@ -1,5 +1,6 @@
 """Workflow runs: records, API models and the service that starts them."""
 
+from .answers import AnswerStore
 from .compare import RunComparer
 from .events import (
     BrokerObserver,
@@ -14,6 +15,7 @@ from .models import (
     MetricPair,
     MetricValue,
     ModelUsage,
+    NodeAnswer,
     NodeRunRecord,
     QueuedRun,
     RunAccepted,
@@ -34,6 +36,7 @@ from .store import RunStore
 from .stream import RunEventStream
 
 __all__ = [
+    "AnswerStore",
     "BrokerObserver",
     "CeleryLauncher",
     "InMemoryEventBroker",
@@ -41,6 +44,7 @@ __all__ = [
     "MetricPair",
     "MetricValue",
     "ModelUsage",
+    "NodeAnswer",
     "NodeRunRecord",
     "QueuedRun",
     "RunAccepted",

@@ -7,6 +7,7 @@ from sqlalchemy import update
 
 from evenbeam.db.tables import GateRunRow
 
+VERSIONS = "/api/v1/revalidation/versions"
 NIGHTS = "/api/v1/revalidation/nights"
 PREVIEW = "/api/v1/revalidation/preview"
 
@@ -32,6 +33,7 @@ class NightlyStudio:
         self.gates = gates
         self.suite_file = folder / "suites" / "extraction.yaml"
         shutil.copy(folder / "suites" / "tickets.yaml", self.suite_file)
+        gates.settings(suite="extraction")
         self.number = gates.version("good")
         assert gates.gate(self.number, suite="extraction")["verdict"] == "PASS"
         assert gates.promote(self.number) == 200
@@ -141,6 +143,23 @@ class TestNight:
 
 
 class TestReports:
+    def test_a_live_version_has_its_last_checks_oldest_first(self, tmp_path):
+        with GateStudio.open(tmp_path) as gates:
+            studio = NightlyStudio(gates, tmp_path)
+            studio.night()
+            studio.age_gates(40)
+            last = studio.night()
+            versions = gates.admin.get(f"{VERSIONS}?limit=14").json()
+            one = gates.admin.get(f"{VERSIONS}?limit=1").json()
+            lead = gates.users["lead"].get(VERSIONS).json()
+        assert [v["version"] for v in versions] == ["support/triage@v1"]
+        nights = versions[0]["nights"]
+        assert [n["outcome"] for n in nights] == ["skipped", "ran"]
+        assert nights[-1]["night_id"] == last["id"]
+        assert nights[-1]["verdict"] == "PASS"
+        assert [n["night_id"] for n in one[0]["nights"]] == [last["id"]]
+        assert lead == versions
+
     def test_only_an_admin_starts_a_check(self, tmp_path):
         with GateStudio.open(tmp_path) as gates:
             NightlyStudio(gates, tmp_path)

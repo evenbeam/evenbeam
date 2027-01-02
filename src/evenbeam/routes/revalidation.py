@@ -8,6 +8,7 @@ from evenbeam.revalidation import (
     NightSummary,
     PendingChange,
     RevalidationService,
+    VersionNights,
 )
 
 
@@ -38,6 +39,12 @@ class RevalidationRoutes:
             response_model=NightReport,
         )
         self.router.add_api_route(
+            "/versions",
+            self.versions,
+            methods=["GET"],
+            response_model=list[VersionNights],
+        )
+        self.router.add_api_route(
             "/preview",
             self.preview,
             methods=["GET"],
@@ -50,6 +57,13 @@ class RevalidationRoutes:
         """The last nightly checks, newest first. The counts include only
         the projects whose gates the user reads."""
         return await self._service.nights(await self._auth.principal(request), limit)
+
+    async def versions(
+        self, request: Request, limit: int = Query(default=14, ge=1, le=60)
+    ) -> list[VersionNights]:
+        """Each production version with its last checks, oldest first."""
+        principal = await self._auth.principal(request)
+        return await self._service.versions(principal, limit)
 
     async def start(self, request: Request) -> NightReport:
         """Run the nightly check now (platform admin). The gates that it

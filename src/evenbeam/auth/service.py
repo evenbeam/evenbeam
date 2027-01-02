@@ -1,5 +1,6 @@
 """Users, sign-in, sessions and API keys."""
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, func, select
@@ -19,6 +20,7 @@ from evenbeam.db.tables import (
     UserRow,
 )
 from evenbeam.errors import (
+    CodeNeededError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
@@ -38,10 +40,12 @@ from .models import (
     UserRecord,
 )
 from .throttle import LoginThrottle
+from .two_step import TwoStep
 
 
 class AuthService:
     SESSION_TTL = timedelta(hours=12)
+    SEEN_EVERY = timedelta(minutes=5)
 
     def __init__(
         self,
@@ -54,13 +58,15 @@ class AuthService:
         self._audit = audit
         self._passwords = passwords or Passwords()
         self._throttle = throttle or LoginThrottle()
+        # Every admin needs the two-step sign-in; the operation settings set it.
+        self.admin_two_step: Callable[[], Awaitable[bool]] | None = None
 
     # ------------------------------------------------------------- users
 
     async def list_users(self) -> list[UserRecord]:
         async with self._database.session() as session:
             rows = await session.scalars(select(UserRow).order_by(UserRow.username))
-            return [self._user_record(row) for row in rows]
+            return [TwoStep.record_of(row) for row in rows]
 
     async def create_user(self, user: UserCreate, actor_id: int | None) -> UserRecord:
         async with self._database.session() as session, session.begin():
@@ -71,6 +77,7 @@ class AuthService:
                     self._passwords.hash(user.password) if user.password else None
                 ),
                 is_admin=user.is_admin,
+                is_auditor=user.is_auditor,
                 is_active=True,
                 created_at=datetime.now(UTC),
             )
@@ -84,9 +91,9 @@ class AuthService:
                 actor_id,
                 "user.create",
                 f"user:{user.username}",
-                detail={"is_admin": user.is_admin},
+                detail={"is_admin": user.is_admin, "is_auditor": user.is_auditor},
             )
-            return self._user_record(row)
+            return TwoStep.record_of(row)
 
     async def ensure_admin(self, username: str, password: str) -> bool:
         """Create the first admin when no user exists. True if created."""
@@ -101,19 +108,29 @@ class AuthService:
 
     # ---------------------------------------------------------- sessions
 
-    async def login(self, username: str, password: str, address: str) -> SessionGrant:
-        self._throttle.check(address, username)
+    async def login(
+        self,
+        username: str,
+        password: str,
+        address: str,
+        code: str | None = None,
+        device: str = "",
+    ) -> SessionGrant:
+        attempt = await self._throttle.enter(address, username)
         async with self._database.session() as session, session.begin():
             user = await session.scalar(
-                select(UserRow).where(UserRow.username == username)
+                select(UserRow).where(UserRow.username == username).with_for_update()
             )
             valid = self._passwords.verify(
                 user.password_hash if user else None, password
             )
-            if user is None or not valid or not user.is_active:
+            right = user is not None and valid and user.is_active
+            needs_code = right and TwoStep.is_on(user)
+            if needs_code and code is None:
+                grant = None
+            elif not right or (needs_code and not TwoStep.accept(user, code)):
                 # Recorded in this transaction, which commits: the error is
                 # raised after the block.
-                self._throttle.failed(address, username)
                 AuditLog.add(
                     session,
                     None,
@@ -123,14 +140,26 @@ class AuthService:
                 )
                 grant = None
             else:
-                grant = await self._start_session(session, user, password, address)
+                grant = await self._start_session(
+                    session, user, password, address, device
+                )
+        if grant is None and needs_code and code is None:
+            await self._throttle.release(address, username, attempt)
+            raise CodeNeededError()
         if grant is None:
-            raise UnauthenticatedError("wrong username or password")
-        self._throttle.succeeded(username)
+            raise UnauthenticatedError(
+                "the code is wrong" if needs_code else "wrong username or password"
+            )
+        await self._throttle.succeeded(address, username, attempt)
         return grant
 
     async def _start_session(
-        self, session: AsyncSession, user: UserRow, password: str, address: str
+        self,
+        session: AsyncSession,
+        user: UserRow,
+        password: str,
+        address: str,
+        device: str,
     ) -> SessionGrant:
         if user.password_hash and self._passwords.needs_rehash(user.password_hash):
             user.password_hash = self._passwords.hash(password)
@@ -143,6 +172,8 @@ class AuthService:
                 csrf_token=csrf_token,
                 created_at=now,
                 expires_at=now + self.SESSION_TTL,
+                confirmed_at=now,
+                device=device,
             )
         )
         # Expired sessions of this user go when a new one starts.
@@ -174,20 +205,28 @@ class AuthService:
             )
 
     async def from_session(self, token: str) -> Principal:
-        async with self._database.session() as session:
+        async with self._database.session() as session, session.begin():
             row = await session.get(SessionRow, Tokens.digest(token))
             if row is None or self._expired(row.expires_at):
-                raise UnauthenticatedError("session expired; sign in again")
+                raise UnauthenticatedError("session expired. Sign in again")
             user = await session.get(UserRow, row.user_id)
             if user is None or not user.is_active:
                 raise UnauthenticatedError()
-            return await self._principal(session, user, "session", row.csrf_token)
+            now = datetime.now(UTC)
+            # Not on each request: one write in some minutes is enough.
+            if user.last_seen_at is None or self._expired(
+                user.last_seen_at + self.SEEN_EVERY
+            ):
+                user.last_seen_at = now
+            principal = await self._principal(session, user, "session", row.csrf_token)
+            return principal.model_copy(update={"confirmed_at": row.confirmed_at})
 
     # ----------------------------------------------------------- API keys
 
     async def create_api_key(
         self, principal: Principal, request: ApiKeyCreate
     ) -> ApiKeyCreated:
+        self._session_only(principal)
         key, prefix = Tokens.new_api_key()
         now = datetime.now(UTC)
         expires = (
@@ -254,7 +293,14 @@ class AuthService:
             )
         return project.id
 
+    @staticmethod
+    def _session_only(principal: Principal) -> None:
+        """A key that leaks must not show, make or stop the other keys."""
+        if principal.via != "session":
+            raise ForbiddenError("an API key cannot manage API keys. Sign in")
+
     async def list_api_keys(self, principal: Principal) -> list[ApiKeyRecord]:
+        self._session_only(principal)
         async with self._database.session() as session:
             rows = await session.execute(
                 select(ApiKeyRow, ProjectRow.slug)
@@ -265,6 +311,7 @@ class AuthService:
             return [self._key_record(row, project) for row, project in rows]
 
     async def revoke_api_key(self, principal: Principal, prefix: str) -> None:
+        self._session_only(principal)
         async with self._database.session() as session, session.begin():
             row = await session.scalar(
                 select(ApiKeyRow).where(
@@ -309,10 +356,17 @@ class AuthService:
 
     # ------------------------------------------------------------ helpers
 
-    @staticmethod
     async def _principal(
-        session: AsyncSession, user: UserRow, via: str, csrf_token: str | None
+        self, session: AsyncSession, user: UserRow, via: str, csrf_token: str | None
     ) -> Principal:
+        two_step = TwoStep.is_on(user)
+        waits = (
+            user.is_admin
+            and not two_step
+            and self.admin_two_step is not None
+            and await self.admin_two_step()
+        )
+        is_admin = user.is_admin and not waits
         memberships = await session.execute(
             select(TeamRow.slug, MembershipRow.role)
             .join(TeamRow, TeamRow.id == MembershipRow.team_id)
@@ -323,15 +377,54 @@ class AuthService:
             .join(ProjectRow, ProjectRow.id == ProjectMemberRow.project_id)
             .where(ProjectMemberRow.user_id == user.id)
         )
+        roles = {slug: Role(role) for slug, role in memberships}
+        # A lead has every project of the team, without a role in each one.
+        led = await session.scalars(
+            select(ProjectRow.slug)
+            .join(TeamRow, TeamRow.id == ProjectRow.team_id)
+            .where(
+                TeamRow.slug.in_(
+                    [
+                        slug
+                        for slug, role in roles.items()
+                        if role == Role.LEAD or is_admin
+                    ]
+                )
+            )
+        )
+        admins = (
+            []
+            if roles
+            else await session.scalars(
+                select(UserRow.username)
+                .where(UserRow.is_admin.is_(True), UserRow.is_active.is_(True))
+                .order_by(UserRow.username)
+            )
+        )
+        own_projects = list(
+            await session.scalars(
+                select(ProjectRow.slug)
+                .where(ProjectRow.owner_user_id == user.id)
+                .order_by(ProjectRow.id)
+            )
+        )
         return Principal(
             user_id=user.id,
             username=user.username,
             display_name=user.display_name,
-            is_admin=user.is_admin,
-            roles={slug: Role(role) for slug, role in memberships},
-            project_roles={slug: ProjectRole(role) for slug, role in project_roles},
+            personal_project=own_projects[0] if own_projects else None,
+            own_projects=own_projects,
+            admins=list(admins),
+            is_admin=is_admin,
+            is_auditor=user.is_auditor,
+            two_step=two_step,
+            two_step_needed=waits,
+            roles=roles,
+            project_roles={slug: ProjectRole(role) for slug, role in project_roles}
+            | dict.fromkeys(led, ProjectRole.LEAD),
             via=via,
             csrf_token=csrf_token,
+            tour_seen=user.tour_seen_at is not None,
         )
 
     @staticmethod
@@ -339,16 +432,6 @@ class AuthService:
         # SQLite returns naive datetimes; they are stored in UTC.
         aware = moment if moment.tzinfo else moment.replace(tzinfo=UTC)
         return aware <= datetime.now(UTC)
-
-    @staticmethod
-    def _user_record(row: UserRow) -> UserRecord:
-        return UserRecord(
-            id=row.id,
-            username=row.username,
-            display_name=row.display_name,
-            is_admin=row.is_admin,
-            is_active=row.is_active,
-        )
 
     @staticmethod
     def _key_record(row: ApiKeyRow, project: str | None = None) -> ApiKeyRecord:

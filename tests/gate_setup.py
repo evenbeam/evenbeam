@@ -1,10 +1,11 @@
 """A studio with a team, an agent, a test suite and scripted models."""
 
+import json
 from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from node_fakes import FakeChatClient, TicketDataset
+from node_fakes import FakeChatClient, SearchLab, TicketDataset
 from studio_client import StudioTestClient
 
 from evenbeam.auth import Principal
@@ -25,7 +26,7 @@ checks:
   json_valid: {min_ci_lower: 0.9}
   match: {min_ci_lower: 0.6}
   latency: {p95_max_s: 5}
-  vs_baseline: {alpha: 0.05}
+  vs_baseline: {margin: 0.05}
 """
 
 
@@ -40,9 +41,13 @@ class GateStudio:
         (folder / "suites" / "tickets.yaml").write_text(SUITE, encoding="utf-8")
         models = FakeChatClient(truth)
         uploads = folder / "uploads"
-        catalog = StudioCatalog.build(
-            {"chat_client": models, "datasets_dir": folder, "uploads_dir": uploads}
-        )
+        resources = {
+            "chat_client": models,
+            "datasets_dir": folder,
+            "uploads_dir": uploads,
+            "lab_client": SearchLab().client(),
+        }
+        catalog = StudioCatalog.build(resources)
         with StudioTestClient.admin(
             folder,
             catalog,
@@ -50,6 +55,9 @@ class GateStudio:
             suites_dir=str(folder / "suites"),
             uploads_dir=str(uploads),
         ) as (admin, studio):
+            resources["check_services"] = studio.check_services
+            studio.agreement.chat_client = models
+            studio.desk.use(models, resources["lab_client"])
             admin.post("/api/v1/teams", json={"slug": "support", "name": "Support"})
             StudioTestClient.join(admin, "support")
             admin.post(
@@ -59,6 +67,7 @@ class GateStudio:
             setup = cls(admin, studio, models)
             setup.add_user("lead", "lead")
             setup.add_user("viewer", "viewer")
+            setup.own_questions(folder / "tickets.jsonl")
             yield setup
 
     def __init__(self, admin: TestClient, studio, client: FakeChatClient) -> None:
@@ -83,6 +92,38 @@ class GateStudio:
         self.users[username] = user
         return user
 
+    def own_questions(self, file: Path) -> None:
+        """The project uploads its tickets, and the agent's gates ask them."""
+        uploaded = self.admin.post(
+            "/api/v1/assets",
+            params={"project": "support"},
+            data={"kind": "dataset", "name": "tickets"},
+            files={"file": (file.name, file.read_bytes())},
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        self.settings()
+
+    def add_question(self, folder: Path, text: str, label: str) -> None:
+        """A new version of the project's tickets with one more row."""
+        row = json.dumps({"id": "extra", "text": text, "label": label})
+        content = (folder / "tickets.jsonl").read_text(encoding="utf-8") + row + "\n"
+        [asset] = [
+            item
+            for item in self.admin.get("/api/v1/assets").json()
+            if item["name"] == "tickets"
+        ]
+        added = self.admin.post(
+            f"/api/v1/assets/{asset['id']}/versions",
+            files={"file": ("tickets.jsonl", content.encode())},
+        )
+        assert added.status_code == 201, added.text
+
+    def settings(self, **changes) -> None:
+        """The gate settings of the agent; its questions stay its own."""
+        body = {"suite": "tickets", "dataset": "tickets", **changes}
+        saved = self.admin.put(AGENT + "/gate-settings", json=body)
+        assert saved.status_code == 200, saved.text
+
     def project_id(self, slug: str = "support") -> int:
         """The id of a project, for calls to the run service."""
         return self.admin.portal.call(
@@ -105,6 +146,12 @@ class GateStudio:
         return self.admin.get(f"/api/v1/gates/{response.json()['id']}").json() | {
             "reused": response.json()["reused"]
         }
+
+    def stage(self, number: int, stage: str) -> None:
+        moved = self.admin.post(
+            f"{AGENT}/versions/{number}/stage", json={"stage": stage}
+        )
+        assert moved.status_code == 200, moved.text
 
     def promote(self, number: int) -> int:
         lead = self.users["lead"]

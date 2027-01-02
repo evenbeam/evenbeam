@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from evenbeam.agents import Stage
 from evenbeam.assets import ASSET_NAME
 
 
@@ -13,11 +14,21 @@ class PromptText(BaseModel):
     # Python format fields name dataset fields, e.g. "Q: {question}".
     template: str = Field(min_length=1, max_length=20_000)
     note: str = Field(default="", max_length=2000)
+    # The newest version that the editor knew; None: do not compare.
+    known_version: int | None = Field(default=None, ge=0)
 
 
 class PromptCreate(PromptText):
     name: str = Field(pattern=ASSET_NAME)
     description: str = Field(default="", max_length=2000)
+
+
+class PromptUse(BaseModel):
+    """An agent version with a prompt text, and its last gate result."""
+
+    ref: str
+    stage: Stage
+    verdict: str | None
 
 
 class PromptVersionRecord(BaseModel):
@@ -33,6 +44,8 @@ class PromptVersionRecord(BaseModel):
     created_at: datetime
     # Agent versions whose spec has this prompt text, e.g. "support/bot@v2".
     used_by: list[str] = Field(default_factory=list)
+    # The same versions with their stage and result, newest first.
+    uses: list[PromptUse] = Field(default_factory=list)
 
 
 class PromptRecord(BaseModel):
@@ -43,6 +56,8 @@ class PromptRecord(BaseModel):
     created_at: datetime
     latest: PromptVersionRecord
     versions: int
+    # The agent versions with any text of this prompt, newest first.
+    uses: list[PromptUse] = Field(default_factory=list)
 
 
 class PromptDetail(PromptRecord):

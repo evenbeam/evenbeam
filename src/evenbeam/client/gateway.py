@@ -28,6 +28,7 @@ class GatewayChatClient:
     """
 
     UPSTREAM_SECONDS_HEADER = "X-Upstream-Seconds"
+    LOAD_SECONDS_HEADER = "X-Load-Seconds"
 
     def __init__(
         self,
@@ -80,6 +81,15 @@ class GatewayChatClient:
             logger.warning("Cannot list the models of the gateway: %r", error)
             return None
 
+    async def embedders(self) -> set[str]:
+        """Models that only make embeddings, by what the local server says
+        about them. They cannot answer a question."""
+        return {
+            str(item.get("name"))
+            for item in await self.tags() or []
+            if (can := item.get("capabilities")) and "completion" not in can
+        }
+
     async def model_providers(self) -> dict[str, str] | None:
         """Model name -> provider of every model the gateway serves, or None
         when it does not answer."""
@@ -103,6 +113,28 @@ class GatewayChatClient:
             return [item for item in models if isinstance(item, dict)]
         except (httpx.HTTPError, ValueError, AttributeError):
             return None
+
+    async def awake(self) -> set[str] | None:
+        """The local models that are in memory now. None: nobody knows (the
+        local server is off, or the gateway is older)."""
+        try:
+            response = await self._client.get("/api/ps", timeout=5.0)
+            response.raise_for_status()
+            models = response.json().get("models", [])
+            return {str(item["name"]) for item in models}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    async def load(self, model: str) -> None:
+        """Bring a local model into memory. It asks nothing: a model of a
+        provider has nothing to load, and the gateway does not call it."""
+        try:
+            await self._client.post(
+                "/api/generate", json={"model": model, "prompt": "", "stream": False}
+            )
+        except httpx.HTTPError as error:
+            # The questions themselves tell when the model does not answer.
+            logger.warning("Cannot load the model %s: %r", model, error)
 
     async def chat(
         self,
@@ -142,8 +174,10 @@ class GatewayChatClient:
         return ChatReply(
             output=body["choices"][0]["message"]["content"] or "",
             latency_s=latency_s,
+            load_s=self.load_seconds(response),
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
+            cut=body["choices"][0].get("finish_reason") == "length",
         )
 
     @classmethod
@@ -153,6 +187,13 @@ class GatewayChatClient:
             return float(response.headers[cls.UPSTREAM_SECONDS_HEADER])
         except (KeyError, ValueError):
             return elapsed_s
+
+    @classmethod
+    def load_seconds(cls, response: httpx.Response) -> float:
+        try:
+            return float(response.headers.get(cls.LOAD_SECONDS_HEADER, 0))
+        except ValueError:
+            return 0.0
 
     async def close(self) -> None:
         await self._client.aclose()

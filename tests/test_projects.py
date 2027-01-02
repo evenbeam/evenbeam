@@ -63,9 +63,8 @@ class World:
         self.dataset_id = dataset["id"]
         self.dataset_version = dataset["latest"]["id"]
         self.sha = dataset["latest"]["sha256"]
-        self.prompt_id = alice.post(
-            "/api/v1/prompts", params=support, json={"name": "p", "template": "T"}
-        ).json()["id"]
+        # The version put its prompt in the library.
+        self.prompt_id = alice.get("/api/v1/prompts", params=support).json()[0]["id"]
         workflow = json.loads(json.dumps(LOADER).replace("SHA", self.sha))
         saved = alice.post(
             "/api/v1/workflows", params=support, json={"workflow": workflow}
@@ -127,9 +126,14 @@ class TestVisibility:
         )
 
         assert world["alice"].get(path).status_code == 200
-        for outsider in ("carol", "elif", "admin"):
+        for outsider in ("carol", "elif"):
             response = world[outsider].get(path)
             assert response.status_code == 404, (outsider, response.text)
+        # An admin gets no data either, and may learn the way in.
+        response = world["admin"].get(path)
+        assert response.status_code in (403, 404)
+        if response.status_code == 403:
+            assert "Add yourself to it first" in response.text
 
     def test_an_admin_outside_a_team_learns_only_that_they_are_not_in_it(self, world):
         """An admin sees every team, so the team is no secret; its agents are."""
@@ -209,6 +213,19 @@ class TestProjectWrites:
         assert created.json()["kind"] == "team"
         assert world["alice"].post("/api/v1/projects", json=body).status_code == 409
 
+    def test_a_team_lead_has_the_rights_of_each_project_of_the_team(self, world):
+        body = {"slug": "refund-live", "name": "Refund", "team": "support"}
+        assert world["alice"].post("/api/v1/projects", json=body).status_code == 201
+        # Carol leads the team later: she has no role of her own in the project.
+        world["admin"].put("/api/v1/teams/support/members/carol", json={"role": "lead"})
+
+        # The buttons of a gate and a run read the rights by project.
+        rights = world["carol"].get("/api/v1/me").json()["project_permissions"]
+        assert "run.stop" in rights["refund-live"]
+        assert "refund-live" not in (
+            world["vic"].get("/api/v1/me").json()["project_permissions"]
+        )
+
     def test_personal_project_and_counts(self, world):
         created = (
             world["elif"]
@@ -218,6 +235,9 @@ class TestProjectWrites:
 
         assert created["kind"] == "personal"
         assert created["owner"] == "elif"
+        # The page shows its buttons by this list.
+        own = world["elif"].get("/api/v1/me").json()["own_projects"]
+        assert own == ["elif-personal", "docs-rag"]
         support = world["alice"].get("/api/v1/projects/support").json()
         assert support["counts"] == {
             "agents": 1,

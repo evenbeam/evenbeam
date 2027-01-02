@@ -5,7 +5,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from studio_client import StudioTestClient
 
-from evenbeam.db.tables import AgentVersionRow, GateRunRow
+from evenbeam.db.tables import (
+    AgentRow,
+    AgentVersionRow,
+    AssetRow,
+    AssetVersionRow,
+    GateRunRow,
+)
 from evenbeam.server import StudioApp
 
 PASSWORD = "a-long-password-1"
@@ -20,21 +26,59 @@ AGENT = "/api/v1/teams/support/agents/refund-bot"
 class GateFixture:
     """Writes a gate result directly; the gate service has its own tests."""
 
-    @staticmethod
-    async def record(studio: StudioApp, number: int, verdict: str) -> None:
+    @classmethod
+    async def record(cls, studio: StudioApp, number: int, verdict: str) -> None:
         async with studio.database.session() as session, session.begin():
             version = await session.scalar(
                 select(AgentVersionRow).where(AgentVersionRow.number == number)
             )
+            agent = await session.get(AgentRow, version.agent_id)
+            await cls._give_questions(session, agent)
+            suite = await studio.gate_settings.for_gate(session, agent)
+            live = await session.scalar(
+                select(AgentVersionRow.id).where(
+                    AgentVersionRow.agent_id == agent.id,
+                    AgentVersionRow.stage == "production",
+                )
+            )
             session.add(
                 GateRunRow(
                     agent_version_id=version.id,
+                    baseline_version_id=live,
                     suite="chat@1",
-                    suite_hash="0" * 64,
+                    suite_hash=studio.suites.suite_hash(suite),
                     verdict=verdict,
+                    resolved={"candidate": {"name": "m"}, "dataset_sha256": "1" * 64},
                     created_at=datetime.now(UTC),
                 )
             )
+
+    @staticmethod
+    async def _give_questions(session, agent: AgentRow) -> None:
+        """The first gate needs a dataset of the project."""
+        if agent.gate_settings:
+            return
+        asset = AssetRow(
+            project_id=agent.project_id,
+            kind="dataset",
+            name="questions",
+            created_at=datetime.now(UTC),
+        )
+        session.add(asset)
+        await session.flush()
+        version = AssetVersionRow(
+            asset_id=asset.id,
+            number=1,
+            sha256="1" * 64,
+            media_type="jsonl",
+            size_bytes=1,
+            rows=60,
+            fields=["text", "label"],
+            created_at=datetime.now(UTC),
+        )
+        session.add(version)
+        await session.flush()
+        agent.gate_settings = {"dataset_version_id": version.id}
 
 
 @pytest.fixture
@@ -150,6 +194,37 @@ class TestAgentsAndVersions:
         assert changed.json()["number"] == 2
         assert changed.json()["content_hash"] != first.json()["content_hash"]
 
+    def test_the_registry_gives_the_prompt_its_number(self, team):
+        """The same text keeps its number; the name of the version is free."""
+        clients, _ = team
+        numbers = []
+        for template, label in (
+            ("A {text}", ""),
+            ("B {text}", "short"),
+            ("A {text}", ""),
+        ):
+            body = {**SPEC, "model": f"m{len(numbers)}", "label": label}
+            body["prompt"] = {"name": "refund", "template": template}
+            response = clients["bob"].post(f"{AGENT}/versions", json=body)
+            assert response.status_code == 201, response.text
+            numbers.append(
+                (response.json()["spec"]["prompt"]["version"], response.json()["label"])
+            )
+
+        assert numbers == [("1", ""), ("2", "short"), ("1", "")]
+
+    def test_a_saved_prompt_keeps_its_numbers(self, team):
+        """An edited text of a saved prompt does not take a number in use."""
+        clients, _ = team
+        url = "/api/v1/prompts?project=support"
+        saved = {"name": "refund", "system": "", "template": "Saved {text}"}
+        assert clients["bob"].post(url, json=saved).status_code == 201
+        body = {**SPEC, "prompt": {"name": "refund", "template": "Edited {text}"}}
+
+        created = clients["bob"].post(f"{AGENT}/versions", json=body).json()
+
+        assert created["spec"]["prompt"]["version"] == "2"
+
     def test_duplicate_agent_is_409(self, team):
         clients, _ = team
         response = clients["bob"].post(
@@ -172,7 +247,7 @@ class TestStages:
         assert self.stage(clients["bob"], 1, "production").status_code == 403
         blocked = self.stage(clients["alice"], 1, "production")
         assert blocked.status_code == 403
-        assert "latest gate result is missing" in blocked.json()["error"]["message"]
+        assert "has no questions of its own" in blocked.json()["error"]["message"]
 
         clients["admin"].portal.call(GateFixture.record, studio, 1, "FAIL")
         assert "is FAIL" in self.stage(clients["alice"], 1, "production").text
@@ -317,6 +392,6 @@ class TestAdminTeams:
             project = {"slug": "shop", "name": "Shop", "team": "web"}
             blocked = admin.post("/api/v1/projects", json=project)
             assert blocked.status_code == 403
-            assert "add yourself" in blocked.json()["error"]["message"]
+            assert "Add yourself" in blocked.json()["error"]["message"]
             missing = {**project, "team": "nope"}
             assert admin.post("/api/v1/projects", json=missing).status_code == 404

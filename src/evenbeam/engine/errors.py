@@ -23,7 +23,7 @@ class WorkflowValidationError(EngineError):
     """The workflow cannot run. ``issues`` lists every problem, not only the first."""
 
     def __init__(self, issues: list[ValidationIssue]) -> None:
-        super().__init__("; ".join(issue.message for issue in issues))
+        super().__init__(". ".join(issue.message for issue in issues))
         self.issues = issues
 
 

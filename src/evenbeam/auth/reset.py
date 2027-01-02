@@ -12,8 +12,10 @@ from pydantic import ValidationError
 from evenbeam.config.settings import StudioConfig
 from evenbeam.db import Database
 from evenbeam.errors import StudioError
+from evenbeam.outbound import SecretBox
 
 from .accounts import AccountService
+from .attempts import MemoryAttemptLog, ValkeyAttemptLog
 from .credentials import Passwords
 from .models import PasswordReset
 from .throttle import LoginThrottle
@@ -39,11 +41,20 @@ class PasswordResetCommand:
 
     @staticmethod
     async def run(username: str, password: str) -> None:
-        database = Database(StudioConfig.from_env().database_url)
+        config = StudioConfig.from_env()
+        database = Database(config.database_url, SecretBox.of(config.uploads_dir))
+        # The attempts that studio-core counted, so the new password works now.
+        attempts = (
+            ValkeyAttemptLog.from_url(config.valkey_url)
+            if config.executor == "celery"
+            else MemoryAttemptLog()
+        )
+        throttle = LoginThrottle(attempts)
         try:
-            accounts = AccountService(database, Passwords(), LoginThrottle())
-            await accounts.reset_password(None, username, password)
+            accounts = AccountService(database, Passwords(), throttle)
+            await accounts.reset_password(username, password)
         finally:
+            await throttle.close()
             await database.close()
 
 

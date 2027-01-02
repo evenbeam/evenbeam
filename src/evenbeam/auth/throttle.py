@@ -1,57 +1,99 @@
 """Limits sign-in attempts per client address and per username."""
 
+import hashlib
 import math
 import time
-from collections import defaultdict, deque
+import uuid
 
 from evenbeam.errors import TooManyAttemptsError
 
+from .attempts import AttemptLog, MemoryAttemptLog
+
 
 class LoginThrottle:
-    """Sliding window over failed sign-ins.
+    """Sliding window over sign-in attempts, with three counts.
 
-    Both keys count: one address cannot try many usernames, and many
-    addresses cannot try one username. A success clears the username key.
-    The counts live in this process; studio-core runs as one API process.
+    - one name from one address: ``max_failures``. A person who forgot the
+      password waits alone.
+    - one address, any name: ten times more. The people of one office share
+      an address, so a few mistakes must not close it for all.
+    - one name, any address: ten times more, against many addresses.
+
+    An attempt counts from its start (``enter``), not from its failure: many
+    attempts at the same moment cannot pass before the first one fails. An
+    attempt that is no failure gives its place back (``release``), and a
+    sign-in also clears the first count (``succeeded``).
     """
 
-    def __init__(self, max_failures: int = 5, window_s: float = 300.0) -> None:
+    WIDE = 10
+
+    def __init__(
+        self,
+        log: AttemptLog | None = None,
+        max_failures: int = 5,
+        window_s: float = 300.0,
+    ) -> None:
         self.max_failures = max_failures
         self.window_s = window_s
-        self._failures: dict[str, deque[float]] = defaultdict(deque)
+        self._log = log or MemoryAttemptLog()
 
-    def check(self, address: str, username: str) -> None:
-        now = time.monotonic()
+    async def enter(self, address: str, username: str) -> str:
+        """Count the attempt; refuse it when there were too many."""
+        limits = self._limits(address, username)
+        keys, attempt, now = list(limits), uuid.uuid4().hex, time.time()
+        counts = await self._log.add(keys, attempt, now, self.window_s)
         waits = [
-            self._wait_s(key, now)
-            for key in (self._address_key(address), self._user_key(username))
+            self.window_s - (now - oldest)
+            for (count, oldest), limit in zip(counts, limits.values(), strict=True)
+            if count > limit
         ]
-        wait = max(waits)
-        if wait > 0:
-            raise TooManyAttemptsError(math.ceil(wait))
+        if waits:
+            # A refused attempt does not make the wait longer.
+            await self._log.remove(keys, attempt)
+            raise TooManyAttemptsError(max(1, math.ceil(max(waits))))
+        # Which pairs a name has, for forget().
+        pair = self._pair_key(address, username)
+        await self._log.add([self._pairs_key(username)], pair, now, self.window_s)
+        return attempt
 
-    def failed(self, address: str, username: str) -> None:
-        now = time.monotonic()
-        for key in (self._address_key(address), self._user_key(username)):
-            self._failures[key].append(now)
+    async def release(self, address: str, username: str, attempt: str) -> None:
+        """The attempt was no failure."""
+        await self._log.remove(list(self._limits(address, username)), attempt)
 
-    def succeeded(self, username: str) -> None:
-        self._failures.pop(self._user_key(username), None)
+    async def succeeded(self, address: str, username: str, attempt: str) -> None:
+        await self.release(address, username, attempt)
+        await self._log.clear([self._pair_key(address, username)])
 
-    def _wait_s(self, key: str, now: float) -> float:
-        failures = self._failures.get(key)
-        if not failures:
-            return 0.0
-        while failures and now - failures[0] > self.window_s:
-            failures.popleft()
-        if len(failures) < self.max_failures:
-            return 0.0
-        return self.window_s - (now - failures[0])
+    async def forget(self, username: str) -> None:
+        """The user has a new password: no earlier failure counts."""
+        pairs = self._pairs_key(username)
+        await self._log.clear(
+            [*await self._log.entries(pairs), pairs, self._user_key(username)]
+        )
+
+    async def close(self) -> None:
+        await self._log.close()
+
+    def _limits(self, address: str, username: str) -> dict[str, int]:
+        return {
+            self._pair_key(address, username): self.max_failures,
+            self._key("address", address): self.max_failures * self.WIDE,
+            self._user_key(username): self.max_failures * self.WIDE,
+        }
+
+    @classmethod
+    def _pair_key(cls, address: str, username: str) -> str:
+        return cls._key("pair", address, username.lower())
+
+    @classmethod
+    def _user_key(cls, username: str) -> str:
+        return cls._key("user", username.lower())
+
+    @classmethod
+    def _pairs_key(cls, username: str) -> str:
+        return cls._key("pairs", username.lower())
 
     @staticmethod
-    def _address_key(address: str) -> str:
-        return f"ip:{address}"
-
-    @staticmethod
-    def _user_key(username: str) -> str:
-        return f"user:{username.lower()}"
+    def _key(kind: str, *parts: str) -> str:
+        """Without the name and the address themselves: they are personal."""
+        return f"{kind}:{hashlib.sha256(chr(0).join(parts).encode()).hexdigest()}"

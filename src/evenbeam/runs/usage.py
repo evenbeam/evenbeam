@@ -28,8 +28,6 @@ class QuotaGuard(Protocol):
 
     async def check(self, principal: Principal | None, project_id: int) -> None: ...
 
-    async def add(self, project_id: int, requests: int, tokens: int = 0) -> None: ...
-
 
 class UsageMeter:
     """Reads the node outputs that carry tokens.
@@ -63,7 +61,9 @@ class UsageMeter:
         if not isinstance(model, str) or not isinstance(rows, list):
             return
         for row in rows:
-            if isinstance(row, dict) and (
+            if isinstance(row, dict) and row.get("steps"):
+                self._steps(row["steps"], totals)
+            elif isinstance(row, dict) and (
                 row.get("prompt_tokens") is not None
                 or row.get("completion_tokens") is not None
             ):
@@ -73,6 +73,20 @@ class UsageMeter:
                     1,
                     row.get("prompt_tokens") or 0,
                     row.get("completion_tokens") or 0,
+                )
+
+    def _steps(
+        self, steps: list[dict[str, Any]], totals: dict[str, ModelUsage]
+    ) -> None:
+        """An agent with more steps asks a model in some of them."""
+        for step in steps:
+            if step.get("kind") == "model" and step.get("error") is None:
+                self._add(
+                    totals,
+                    step["model"],
+                    1,
+                    step.get("prompt_tokens") or 0,
+                    step.get("completion_tokens") or 0,
                 )
 
     def _judge(self, output: dict[str, Any], totals: dict[str, ModelUsage]) -> None:

@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from evenbeam.engine import NodeRunStatus, RunStatus, Workflow
 
@@ -14,6 +14,8 @@ class RunRequest(BaseModel):
     # A saved workflow version that ``workflow`` is equal to. The run then
     # shows in the history of that workflow.
     workflow_version_id: int | None = None
+    # The agent version that the workflow came from, e.g. "support/triage@v2".
+    started_from: str | None = Field(default=None, max_length=300)
 
 
 class RunAccepted(BaseModel):
@@ -32,6 +34,31 @@ class NodeRunRecord(BaseModel):
     outputs: dict[str, Any] | None
     error_type: str | None
     error_message: str | None
+    # A node that asks for answers, in a run that did not succeed (yet): how
+    # many it wants, how many it has and when the last one came.
+    total: int | None = None
+    answered: int | None = None
+    last_answer_at: datetime | None = None
+
+
+class NodeAnswer(BaseModel):
+    """One answer of a node that still works: what the model said to one item."""
+
+    id: int
+    item_id: str
+    rerun: int
+    row: dict[str, Any]
+
+
+class RunFigure(BaseModel):
+    """The first rate that the gate node of a run checked."""
+
+    name: str
+    verdict: str
+    proportion: float
+    lower: float
+    upper: float
+    threshold: float | None = None
 
 
 class RunSummary(BaseModel):
@@ -46,6 +73,22 @@ class RunSummary(BaseModel):
     # None for an unsaved workflow and for a gate.
     workflow_id: int | None = None
     workflow_version: str | None = None
+    # What the gate node of the run decided, e.g. "FAIL"; None: no gate node,
+    # or it has not decided.
+    verdict: str | None = None
+    # The gate of an agent that this run belongs to; None: a try in Studio.
+    gate_id: int | None = None
+    # The agent version that a try in Studio came from.
+    started_from: str | None = None
+    # The answers of all model nodes of a run that did not succeed (yet), and
+    # how many they want; None: no model node has started.
+    answered: int | None = None
+    total: int | None = None
+    # Who started it; None: the night check, or the account is gone.
+    started_by: str | None = None
+    figure: RunFigure | None = None
+    # Why a run failed, in one line.
+    problem: str | None = None
 
 
 class RunPage(BaseModel):
@@ -86,6 +129,9 @@ class RunRecord(RunSummary):
     nodes: list[NodeRunRecord]
     # None when the run has no counted call.
     usage: RunUsage | None = None
+    # A stopped or failed run with kept answers: a new run can use them. A
+    # gate has its own continue, so this is false for the run of a gate.
+    can_continue: bool = False
 
 
 class MetricValue(BaseModel):
@@ -147,6 +193,8 @@ class QueuedRunRow(BaseModel):
     project_id: int
     workflow: str
     created_at: datetime
+    # A gate runs for minutes; a try in Studio takes seconds.
+    is_gate: bool = False
 
 
 class QueuedRun(BaseModel):

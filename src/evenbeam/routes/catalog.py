@@ -51,14 +51,13 @@ class CatalogRoutes:
         self,
         request: Request,
         path: str = Query(description="Path under the datasets directory"),
-        limit: int = Query(default=20, ge=1, le=50),
+        limit: int = Query(default=20, ge=1, le=100),
     ) -> DatasetSample:
         """The first rows of one dataset."""
         await self._auth.principal(request)
         return self._datasets.sample(path, limit)
 
     async def observability(self, request: Request) -> ObservabilityReport:
-        """Gateway latency percentiles by key and model, token counts,
-        rejections and the run queue."""
-        await self._auth.principal(request)
-        return await self._observability.report()
+        """The model use of the user's projects. Admins and auditors also get
+        the latency by key and model, the rejections and the run queue."""
+        return await self._observability.report(await self._auth.principal(request))

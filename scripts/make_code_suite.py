@@ -1,4 +1,4 @@
-"""Writes the golden set of the code gate profile: 50 Python snippets.
+"""Writes the golden set of the code gate profile: 60 Python snippets.
 
     python scripts/make_code_suite.py datasets/suites/code.jsonl
 
@@ -230,6 +230,33 @@ def add_headers(response):
     response.headers["Access-Control-Allow-Origin"] = "*"  # !
     return response
 ''',
+"sql-percent": '''def find_orders(cursor, customer):
+    cursor.execute("SELECT * FROM orders WHERE customer = '%s'" % customer)  # !
+    return cursor.fetchall()
+''',
+"tls-verify-off": '''import requests
+
+
+def fetch_report(url):
+    response = requests.get(url, verify=False, timeout=10)  # !
+    return response.json()
+''',
+"shell-popen-usage": '''import os
+
+
+def disk_usage(folder):
+    return os.popen("du -sh " + folder).read()  # !
+''',
+"md5-store": '''import hashlib
+
+
+def store_password(password):
+    return hashlib.md5(password.encode()).hexdigest()  # !
+''',
+"eval-setting": '''def read_setting(line):
+    name, _, value = line.partition("=")
+    return name.strip(), eval(value)  # !
+''',
 }
 
 CLEAN = {
@@ -349,6 +376,37 @@ def login(username, password):
     log.info("login attempt for %s", username)
     return bool(password)
 ''',
+"clean-csv": '''import csv
+
+
+def read_rows(path):
+    with open(path, newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+''',
+"clean-literal": '''import ast
+
+
+def read_list(text):
+    value = ast.literal_eval(text)
+    return value if isinstance(value, list) else [value]
+''',
+"clean-hmac": '''import hashlib
+import hmac
+
+
+def signed(key, body, signature):
+    expected = hmac.new(key, body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+''',
+"clean-page": '''def page(items, number, size=20):
+    start = max(number - 1, 0) * size
+    return items[start:start + size]
+''',
+"clean-average": '''def average(values):
+    if not values:
+        return None
+    return sum(values) / len(values)
+''',
 }
 
 
@@ -363,8 +421,7 @@ def item(name, source):
 
 
 rows = [item(n, s) for n, s in ISSUES.items()] + [item(n, s) for n, s in CLEAN.items()]
-assert len(rows) == 50, len(rows)
+assert len(rows) == 60, len(rows)
 with open(sys.argv[1], "w", encoding="utf-8") as out:
-    for row in rows:
-        out.write(json.dumps(row) + "\n")
+    out.writelines(json.dumps(row) + "\n" for row in rows)
 print(len(rows), sum(len(r["security_lines"].split(",")) for r in rows if r["security_lines"]))

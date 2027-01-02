@@ -1,6 +1,9 @@
 """Release gates: suites as code, gate runs and their verdicts."""
 
+from .agreement import JudgeAgreementService
 from .changes import InputChanges
+from .evidence import GateEvidence
+from .library import SuiteLibrary
 from .models import (
     GateComparison,
     GateFilter,
@@ -11,12 +14,23 @@ from .models import (
     GateSummary,
     GateTrigger,
     InputChange,
+    JudgeCheck,
+    JudgeOpinion,
+    JudgeQuestion,
+    JudgeSamples,
+    OwnSuite,
+    OwnSuiteReturn,
+    OwnSuiteSave,
+    OwnSuiteState,
     ResolvedInputs,
     ResolvedModel,
+    ServiceCheck,
     SpecDiff,
     Suite,
     SuiteDetail,
+    SuiteTrialRow,
 )
+from .own import OwnSuiteService
 from .resolver import InputResolver
 from .service import GateService
 from .settings import GateSettingsService
@@ -24,6 +38,7 @@ from .suites import SuiteCompiler, SuiteStore
 
 __all__ = [
     "GateComparison",
+    "GateEvidence",
     "GateFilter",
     "GateRequest",
     "GateRunRecord",
@@ -36,11 +51,24 @@ __all__ = [
     "InputChange",
     "InputChanges",
     "InputResolver",
+    "JudgeAgreementService",
+    "JudgeCheck",
+    "JudgeOpinion",
+    "JudgeQuestion",
+    "JudgeSamples",
+    "OwnSuite",
+    "OwnSuiteReturn",
+    "OwnSuiteSave",
+    "OwnSuiteService",
+    "OwnSuiteState",
     "ResolvedInputs",
     "ResolvedModel",
+    "ServiceCheck",
     "SpecDiff",
     "Suite",
     "SuiteCompiler",
     "SuiteDetail",
+    "SuiteLibrary",
     "SuiteStore",
+    "SuiteTrialRow",
 ]

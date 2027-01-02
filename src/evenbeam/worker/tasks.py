@@ -23,8 +23,8 @@ class WorkerJobs:
     parts and closes them at the end.
     """
 
-    # Six missed heartbeats (RunRunner.HEARTBEAT_S = 30 s): the worker is gone.
-    SILENT_FOR = timedelta(minutes=3)
+    # Three missed heartbeats (RunRunner.HEARTBEAT_S = 30 s): the worker is gone.
+    SILENT_FOR = timedelta(seconds=100)
     # A run that no worker started in a day will not start.
     WAITING_FOR = timedelta(hours=24)
 
@@ -39,9 +39,16 @@ class WorkerJobs:
             await services.close()
         return status.value
 
-    async def nightly_gates(self) -> int:
+    async def nightly_gates(self) -> int | None:
+        """The morning message and the check, each in its hour; None when
+        no check ran."""
         services = StudioServices(self._config)
         try:
+            # The messages first: a check can take long.
+            if await services.operation.is_morning():
+                await services.messages.morning()
+            if not await services.operation.is_night():
+                return None
             report = await services.revalidation.night()
         finally:
             await services.close()
@@ -54,6 +61,15 @@ class WorkerJobs:
         )
         return report.id
 
+    async def keeping(self) -> int:
+        services = StudioServices(self._config)
+        try:
+            removed = await services.keeping.night()
+        finally:
+            await services.close()
+        logger.info("keeping: %s", removed.model_dump())
+        return sum(removed.model_dump().values())
+
     async def reap_runs(self) -> int:
         services = StudioServices(self._config)
         try:
@@ -61,6 +77,9 @@ class WorkerJobs:
             # A lost dispatch (a worker that stopped after a run) is made
             # up here: queued runs that fit the limits start.
             await services.queue.dispatch()
+            await services.answers.prune()
+            await services.live.prune()
+            await services.lab_power.apply()
         finally:
             await services.close()
         if closed:
@@ -78,8 +97,15 @@ class RunWorkflowTask(Task):
 class NightlyGatesTask(Task):
     name = StudioCelery.NIGHTLY_TASK
 
-    def run(self) -> int:
+    def run(self) -> int | None:
         return asyncio.run(WorkerJobs(StudioConfig.from_env()).nightly_gates())
+
+
+class KeepingTask(Task):
+    name = StudioCelery.KEEPING_TASK
+
+    def run(self) -> int:
+        return asyncio.run(WorkerJobs(StudioConfig.from_env()).keeping())
 
 
 class ReapRunsTask(Task):

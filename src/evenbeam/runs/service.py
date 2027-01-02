@@ -18,8 +18,12 @@ from evenbeam.projects import ProjectScope
 from evenbeam.workflows import WorkflowStore
 
 from .compare import RunComparer
+from .file_print import FilePrint
+from .flow_nodes import FlowNodes
 from .launcher import RunLauncher
+from .model_names import ModelNames
 from .models import (
+    NodeAnswer,
     QueuedRun,
     RunAccepted,
     RunComparison,
@@ -61,6 +65,7 @@ class RunService:
         # No limits: every run starts at once (tests, dev).
         self.queue = queue or RunQueue(store, launcher)
         self._validator = WorkflowValidator(catalog)
+        self._files = FilePrint(catalog)
         # None: no check that the labs of a workflow run (tests, dev).
         self.labs = labs
         # None: tokens without provider and cost.
@@ -71,6 +76,12 @@ class RunService:
         self.access: ProviderGuard | None = None
         # None: no daily limits (tests, dev).
         self.quota: QuotaGuard | None = None
+
+    async def node_answers(
+        self, run_id: str, node_id: str, after: int, limit: int
+    ) -> list[NodeAnswer]:
+        """What the model said so far, also while the node works."""
+        return await self._store.answers(run_id, node_id, after, limit)
 
     def validate(self, workflow: Workflow) -> list[ValidationIssue]:
         return self._validator.validate(workflow)
@@ -115,14 +126,18 @@ class RunService:
         request: RunRequest,
         project_id: int,
         principal: Principal | None = None,
+        continue_from: str | None = None,
     ) -> RunAccepted:
-        run_id = await self.prepare(request, project_id, principal)
+        run_id = await self.prepare(request, project_id, principal, continue_from)
         if principal is not None:
             await AuditLog(self._store.database).record(
                 principal.user_id,
                 "run.create",
                 f"run:{run_id}",
-                detail={"workflow": request.workflow.name},
+                detail={
+                    "workflow": request.workflow.name,
+                    **({"continues": continue_from} if continue_from else {}),
+                },
                 project_id=project_id,
             )
         started = await self.launch(run_id)
@@ -134,10 +149,12 @@ class RunService:
         request: RunRequest,
         project_id: int,
         principal: Principal | None = None,
+        continue_from: str | None = None,
     ) -> str:
         """Validate the workflow and record the run; it does not start yet.
         ``principal``: who starts it (audit of a refused provider); None:
-        the system scheduler."""
+        the system scheduler. ``continue_from``: a run of the same project
+        whose answers this one uses; the caller checks that they fit."""
         issues = self.validate(request.workflow)
         if issues:
             raise InvalidWorkflowError(
@@ -152,42 +169,30 @@ class RunService:
             await self.access.check(
                 principal or Principal.system(),
                 project_id,
-                self.models_of(request.workflow),
+                ModelNames.of_workflow(request.workflow),
             )
         if request.workflow_version_id is not None:
             saved = await self._store.version_hash(request.workflow_version_id)
             if saved != WorkflowStore.content_hash(request.workflow):
                 raise InvalidInputError(
                     f"the workflow is not saved workflow version "
-                    f"{request.workflow_version_id}; save it first"
+                    f"{request.workflow_version_id}. Save it first"
                 )
         run_id = uuid.uuid4().hex
+        params = dict(request.params)
+        if request.started_from:
+            params[self._store.STARTED_FROM] = request.started_from
         await self._store.create(
             run_id,
             request.workflow,
-            request.params,
+            params,
             project_id,
             request.workflow_version_id,
+            continue_from,
+            self._files.of(request.workflow),
+            principal.user_id if principal else None,
         )
         return run_id
-
-    @staticmethod
-    def models_of(workflow: Workflow) -> set[str]:
-        """The models that the nodes name: ``model`` and ``*_model`` fields,
-        and the alias of a model node without a model."""
-        models = {
-            value
-            for node in workflow.nodes
-            for name, value in node.config.items()
-            if (name == "model" or name.endswith("_model"))
-            and isinstance(value, str)
-            and value
-        }
-        for node in workflow.nodes:
-            alias = node.config.get("alias")
-            if node.type == "model_ref" and isinstance(alias, str) and alias:
-                models.add(node.config.get("model") or alias)
-        return models
 
     async def _check_files(self, workflow: Workflow, project_id: int) -> None:
         """A node reads only the uploaded files of the run's project."""
@@ -196,7 +201,7 @@ class RunService:
             for node in workflow.nodes
             for name in self.FILE_FIELDS
             if isinstance(value := node.config.get(name), str) and value
-        }
+        } | FlowNodes.documents(workflow)
         foreign = await self._store.foreign_files(project_id, sha256s)
         if foreign:
             raise InvalidInputError(
@@ -213,7 +218,10 @@ class RunService:
             for node in workflow.nodes
             if self._catalog.has(node.type)
             and (lab := self._catalog.get(node.type).spec.lab)
-        }
+        } | FlowNodes.labs(workflow)
+        off = await self.labs.turned_off(needed)
+        if off:
+            raise InvalidInputError(LabDirectory.off_message(off))
         missing = await self.labs.missing(needed)
         if missing:
             raise InvalidInputError(LabDirectory.not_installed_message(missing))
@@ -223,13 +231,47 @@ class RunService:
         free. Returns the runs that started now."""
         return await self.queue.dispatch()
 
+    async def continue_run(self, principal: Principal, run_id: str) -> RunAccepted:
+        """A new run of the same workflow that uses the answers of a run that
+        stopped or failed, and asks only for the missing ones."""
+        async with self._store.database.session() as session:
+            project = await self._store.project_of(session, run_id)
+            await self._scope.check(session, principal, project, "run.create")
+            self._scope.check_open(f"project '{project.slug}'", project.archived_at)
+            project_id = project.id
+        record = await self._store.get(run_id)
+        if not record.can_continue:
+            raise ConflictError(
+                "only a run that stopped or failed, with kept answers, can"
+                " continue. A gate continues on its own page."
+            )
+        await self._check_same_data(run_id, record.workflow)
+        version_id = await self._store.version_of(run_id)
+        return await self.start(
+            RunRequest(
+                workflow=record.workflow,
+                params=record.params,
+                workflow_version_id=version_id,
+            ),
+            project_id,
+            principal,
+            run_id,
+        )
+
+    async def _check_same_data(self, run_id: str, workflow: Workflow) -> None:
+        if not self._files.names_paths(workflow):
+            return
+        before, now = await self._store.file_print(run_id), self._files.of(workflow)
+        if before is None or before != now:
+            raise ConflictError(
+                "the dataset changed since: old and new answers do not mix."
+                " Start the run again."
+            )
+
     async def stop_run(self, principal: Principal, run_id: str) -> RunRecord:
         """Stop a queued or running run. A gate run that is stopped has no
         PASS or FAIL. Finished nodes keep their results."""
-        async with self._store.database.session() as session:
-            project = await self._store.project_of(session, run_id)
-            await self._scope.check(session, principal, project, "run.stop")
-            project_id = project.id
+        project_id = await self._may_stop(principal, run_id)
         if self.runner is None or not await self.runner.stop(
             run_id, f"stopped by {principal.username}"
         ):
@@ -238,6 +280,49 @@ class RunService:
             principal.user_id, "run.stop", f"run:{run_id}", project_id=project_id
         )
         return await self.get(run_id)
+
+    async def pause_run(self, principal: Principal, run_id: str) -> RunRecord:
+        """Hold a queued or running run, also the run of a gate. Another run
+        takes its place."""
+        project_id = await self._may_stop(principal, run_id)
+        if self.runner is None or not await self.runner.pause(run_id):
+            raise ConflictError(f"run '{run_id}' does not run now")
+        await AuditLog(self._store.database).record(
+            principal.user_id, "run.pause", f"run:{run_id}", project_id=project_id
+        )
+        await self.queue.dispatch()
+        return await self.get(run_id)
+
+    async def resume_run(self, principal: Principal, run_id: str) -> RunAccepted:
+        """The same run goes on: it asks only for the answers that miss."""
+        project_id = await self._may_stop(principal, run_id)
+        record = await self._store.get(run_id)
+        if record.status is not RunStatus.PAUSED:
+            raise ConflictError(f"run '{run_id}' is not paused")
+        await self._check_same_data(run_id, record.workflow)
+        await self._check_labs(record.workflow)
+        if self.quota is not None:
+            await self.quota.check(principal, project_id)
+        if self.access is not None:
+            await self.access.check(
+                principal, project_id, ModelNames.of_workflow(record.workflow)
+            )
+        if not await self._store.mark_resumed(run_id):
+            raise ConflictError(f"run '{run_id}' is not paused")
+        await AuditLog(self._store.database).record(
+            principal.user_id, "run.resume", f"run:{run_id}", project_id=project_id
+        )
+        started = await self.launch(run_id)
+        status = RunStatus.RUNNING if run_id in started else RunStatus.QUEUED
+        return RunAccepted(run_id=run_id, status=status)
+
+    async def _may_stop(self, principal: Principal, run_id: str) -> int:
+        """Who may stop a run may pause it and let it go on. The id of its
+        project."""
+        async with self._store.database.session() as session:
+            project = await self._store.project_of(session, run_id)
+            await self._scope.check(session, principal, project, "run.stop")
+            return project.id
 
     async def queued(
         self, principal: Principal, project: str | None
@@ -276,8 +361,9 @@ class RunService:
         workflow_id: int | None = None,
         project_ids: list[int] | None = None,
         offset: int = 0,
+        status: RunStatus | None = None,
     ) -> RunPage:
-        return await self._store.list(limit, workflow_id, project_ids, offset)
+        return await self._store.list(limit, workflow_id, project_ids, offset, status)
 
     async def compare(self, a: str, b: str) -> RunComparison:
         return RunComparer().compare(await self._store.get(a), await self._store.get(b))

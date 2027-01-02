@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from typing import Any, ClassVar
 
 from evenbeam.errors import InvalidInputError
+from evenbeam.json_depth import JsonDepth
 from evenbeam.uploads.reader import UploadReader
 
 from .models import (
@@ -38,7 +39,7 @@ class TraceFile:
             raise InvalidInputError("the file is empty")
         if len(content) > cls.MAX_BYTES:
             raise InvalidInputError(
-                f"the file has {len(content)} bytes; the limit is {cls.MAX_BYTES}"
+                f"the file has {len(content)} bytes. The limit is {cls.MAX_BYTES}"
             )
         try:
             text = content.decode("utf-8-sig")
@@ -47,7 +48,7 @@ class TraceFile:
                 f"the file is not UTF-8 (byte {error.start})"
             ) from None
         try:
-            document = json.loads(text)
+            document = JsonDepth.loads(text)
         except json.JSONDecodeError:
             return cls.lines(text)
         items = document if isinstance(document, list) else [document]
@@ -60,7 +61,7 @@ class TraceFile:
             if not line.strip():
                 continue
             try:
-                objects.append((number, json.loads(line)))
+                objects.append((number, JsonDepth.loads(line)))
             except json.JSONDecodeError as error:
                 raise InvalidInputError(
                     f"line {number} is not JSON: {error.msg}"
@@ -401,9 +402,9 @@ class OtelTraceReader(TraceReader):
             stripped = value.strip()
             if stripped[:1] in ("[", "{"):
                 try:
-                    return json.loads(stripped)
-                except json.JSONDecodeError:
-                    return value
+                    return JsonDepth.loads(stripped)
+                except (json.JSONDecodeError, InvalidInputError):
+                    return value  # a text that only looks like JSON
         return value
 
 

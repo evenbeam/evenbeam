@@ -105,7 +105,7 @@ class MatchScorerNode(Node):
         for row in predictions.first_run():
             if row.expected is None:
                 raise ValueError(
-                    f"item '{row.item_id}' has no expected output; "
+                    f"item '{row.item_id}' has no expected output. "
                     "set expected_field on the dataset"
                 )
             passed[row.item_id] = row.output is not None and scorer.passes(
@@ -187,5 +187,6 @@ class LatencyProfileNode(Node):
                 ttft_n=len(firsts),
                 ttft_p50=Percentiles.of(firsts, 50) if firsts else None,
                 ttft_p95=Percentiles.of(firsts, 95) if firsts else None,
+                load_s=max(row.load_s for row in rows),
             )
         }

@@ -173,6 +173,30 @@ class TestImports:
         detail = gates.admin.get(f"/api/v1/assets/{dataset['id']}").json()
         assert detail["latest"]["rows"] == 4
 
+    def test_every_record_stays_in_view_after_the_review(self, gates):
+        import_id, candidates = self.mapped(gates)
+        first, second = candidates[0], candidates[1]
+        fields = {**second["fields"], next(iter(second["fields"])): "İade şartı"}
+        gates.admin.patch(
+            f"/api/v1/candidates/{second['id']}",
+            json={"fields": fields, "status": "rejected"},
+        )
+        gates.admin.post(
+            f"{IMPORTS}/{import_id}/accept",
+            json={"candidate_ids": [first["id"]], "new_dataset_name": "golden"},
+        )
+        url = f"{IMPORTS}/{import_id}/records"
+        whole = gates.admin.post(url, json={"limit": 1}).json()
+        rejected = gates.admin.post(url, json={"status": "rejected"}).json()
+        found = gates.admin.post(url, json={"search": "iade şart"}).json()
+
+        assert (whole["total"], len(whole["records"])) == (len(candidates), 1)
+        place = whole["records"][0]["place"]
+        assert (place["name"], place["number"]) == ("golden", 1)
+        assert [row["id"] for row in rejected["records"]] == [second["id"]]
+        assert rejected["records"][0]["place"] is None
+        assert second["id"] in [row["id"] for row in found["records"]]
+
     def test_a_dataset_of_another_project_is_not_found(self, gates):
         personal = gates.admin.post(
             "/api/v1/assets",

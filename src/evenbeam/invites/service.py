@@ -169,7 +169,7 @@ class InviteService:
     async def accept(self, token: str, body: InviteAccept, address: str) -> None:
         """Make the user and the memberships. The caller then signs them in."""
         throttle_key = f"invite:{address}"
-        self._throttle.check(address, throttle_key)
+        attempt = await self._throttle.enter(address, throttle_key)
         try:
             async with self._database.session() as session, session.begin():
                 row = await self._usable(session, token)
@@ -213,8 +213,12 @@ class InviteService:
                     detail={"prefix": row.prefix, "role": row.role},
                 )
         except NotFoundError:
-            self._throttle.failed(address, throttle_key)
+            # A wrong link: the attempt keeps its place in the count.
             raise
+        except Exception:
+            await self._throttle.release(address, throttle_key, attempt)
+            raise
+        await self._throttle.release(address, throttle_key, attempt)
 
     # ---------------------------------------------------------- helpers
 

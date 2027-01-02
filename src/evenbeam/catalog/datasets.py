@@ -15,7 +15,7 @@ class DatasetCatalog:
     """Datasets are JSONL files, reviewed in git like the suites. Uploads
     come with the quarantine of the file-security phase, not before."""
 
-    MAX_SAMPLE: ClassVar[int] = 50
+    MAX_SAMPLE: ClassVar[int] = 100
 
     def __init__(self, suites: SuiteStore, datasets_dir: str) -> None:
         self._suites = suites

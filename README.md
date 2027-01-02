@@ -11,20 +11,19 @@ _Formerly LLMOps Studio._
 
 This repository is the control plane: projects, teams, an agent registry with immutable versions, and release gates that block a bad agent version before production.
 
-> This README uses ASD-STE100 Simplified Technical English.
-
-![Workflow Studio: a release gate as a graph, after a run](docs/workflow-studio.png "Workflow Studio")
+![Studio: the steps of an agent, with one tried question](docs/workflow-studio.png "Agent flow in the Studio")
 
 | Fleet | Agent | Gate run |
 | --- | --- | --- |
 | [![Fleet: the agents of a project and their last gate](docs/screenshots/fleet.png)](docs/screenshots/fleet.png) | [![Agent: the release flow and the versions](docs/screenshots/agent.png)](docs/screenshots/agent.png) | [![Gate run: each check with its 95% interval](docs/screenshots/gate-run.png)](docs/screenshots/gate-run.png) |
 | The agents of a project, their stage and their last gate. | The release flow of one agent and its immutable versions. | Each check with its 95% interval and the threshold. |
 
-Try the UI with sample data in the [demo of evenbeam-ui](https://github.com/evenbeam/evenbeam-ui#demo-on-github-pages).
+Try it with sample data in the [demo](https://evenbeam.github.io/evenbeam-ui/): it runs in your browser and needs no sign-in. The app has a manual with nine examples, from an empty project to a live agent.
 
 ## Contents
 
 - [Highlights](#highlights)
+- [Security](#security)
 - [Role in Evenbeam](#role-in-evenbeam)
 - [Quick start](#quick-start)
 - [Sign-in and access](#sign-in-and-access)
@@ -44,6 +43,7 @@ Try the UI with sample data in the [demo of evenbeam-ui](https://github.com/even
 - [Tests](#tests)
 - [Known limitations](#known-limitations)
 - [License](#license)
+- [Trademarks](#trademarks)
 
 ## Highlights
 
@@ -60,7 +60,26 @@ Try the UI with sample data in the [demo of evenbeam-ui](https://github.com/even
 | CI | The `evenbeam gate` CLI and a composite GitHub Action. Exit code 0 passes, 1 blocks, 2 is an error. |
 | Execution | Runs execute in the API process (development) or in Celery workers on Valkey (platform). A queue starts the runs within a limit for the stack and a limit for each project. A reaper closes runs whose worker stopped. |
 | Nightly check | Each night the production versions are checked again. A gate runs only when an input changed (model digest, suite, dataset, corpus, prompt) or the last gate is old. The report tells why each gate ran. |
-| Quotas | An admin can set a daily limit of model requests and tokens for each project. Over the limit, a new run, gate or lab call gets HTTP 429. |
+| Live address | `POST /live/{project}/{agent}` answers with the live version. Your app keeps one address when the version changes. |
+| Steps | An agent can search documents or ask a second model before its answer. A gate tells which step broke. |
+| Dataset fields | A dataset knows what each field holds: text, one of a list, number, yes or no, date or JSON. A gate does not start on rows that do not fit. |
+| Quotas | An admin can set daily limits for each project, daily tokens for each person, and daily tokens of each model. Over a limit, no model request goes out. An estimate tells the tokens and the cost before the work starts. |
+
+## Security
+
+Evenbeam keeps prompts, datasets and answers on your machine, until an admin allows a remote provider. Version 1.1 had a security review of all ten repositories, and the automatic tests of it run on each pull request.
+
+| Area | What Evenbeam does |
+|---|---|
+| Who may do what | A test asks each route of the API as 11 kinds of users and keys. A new route that is not in the table fails the test. |
+| Sign-in | Two-step sign-in with an authenticator app and recovery codes, a limit for wrong passwords, a list of your sessions, and the password again before a sensitive action. |
+| Way out | By default no text leaves the machine. An admin opens each outside address. The labs and the databases have no way to the internet and no port on your computer. |
+| Uploads | Archives, programs and PDF files with active content are refused. A PDF is read in its own process with limits. |
+| Audit log | The database refuses a change of a new entry, also with SQL. |
+| Data | Backups are encrypted. Archived things, old runs and old log entries are deleted after a time that an admin sets. |
+| Supply chain | Dependencies are pinned. CodeQL, Trivy and gitleaks run in CI. |
+
+What we tested, and what not: [security-tests.md](https://github.com/evenbeam/evenbeam-platform/blob/main/docs/security-tests.md). No independent company tested Evenbeam. Tell us about a hole in private: [SECURITY.md](https://github.com/evenbeam/.github/blob/main/SECURITY.md).
 
 ## Role in Evenbeam
 
@@ -111,7 +130,7 @@ uvicorn evenbeam.app:app --reload --port 8000
 
 Too many failed sign-ins from one address or for one user name cause a temporary block.
 
-**Accounts.** An admin can deactivate a user: the sessions end and the API keys stop for good. An admin can also set a new password for a user. If no admin can sign in, run `python -m evenbeam.auth.reset <username>` in the studio-core container; it reads the password from the standard input.
+**Accounts.** An admin can deactivate a user: the sessions end and the API keys stop for good. No admin sets or knows the password of a user. An admin makes a link (`POST /users/{username}/password-link`) that works one time, for 24 hours. The user sets the password with it. The old password works until then, and the user can cancel the link in the profile. The profile also shows who made a link and when it was used. A new user sets the first password in the same way. If no admin can sign in, run `python -m evenbeam.auth.reset <username>` in the studio-core container; it reads the password from the standard input.
 
 **Sign-up with an invite link.** A team lead or an admin makes a link on the Teams page (`POST /api/v1/teams/{team}/invites`). The link has a team role, an optional project and project role, an expiry (1 to 30 days) and a limit of sign-ups (1 to 500). Share one link with the whole team. Each person opens `/join/<token>`, picks a username and a password and joins with the roles of the link. The server keeps only a hash of the token. A lead can revoke a link at any time. The audit log records `invite.create`, `invite.revoke` and `invite.accept`.
 
@@ -150,8 +169,8 @@ A project holds agents, datasets, corpora, prompts, workflows and runs. There ar
 |---|---|---|
 | Activity of a project | `GET /api/v1/projects/{slug}/activity?user=&kind=&before=&limit=` | Members of the project. The entries are from the audit log, newest first. `kind` is the first part of the action, for example `gate` or `version`. |
 | Official golden set | `PUT /api/v1/assets/{id}/official` (`version`, `reason`; `null` clears it) | Project lead (`dataset.mark_official`). Datasets only. |
-| Notes | `GET` and `POST /api/v1/notes?project=` on an agent, a version, a gate run or a dataset version | All members read. `reviewer` and up write. A note does not change. There are no threads and no notifications. |
-| Provider access | `GET /api/v1/admin/provider-access`, `PUT /api/v1/admin/provider-access/{provider}` (`projects`; `null` opens it to all projects) | Platform admin. A run, a gate or a lab call of another project gets 403 and the audit entry `provider.denied`. `GET /api/v1/models?project=` shows only the models that the project can use. |
+| Notes | `GET` and `POST /api/v1/notes?project=` on an agent, a version, a gate run or a dataset version | All members read. `reviewer` and up write. A note does not change. An answer stays below its note. `@username` puts the talk in the inbox of that person until they answer or have seen it. |
+| Provider access | `GET /api/v1/admin/provider-access`, `PUT /api/v1/admin/provider-access/{provider}` (`projects`; `null` opens it to all projects), `GET /api/v1/admin/provider-projects` (the names of all projects) | Platform admin. A run, a gate or a lab call of another project gets 403 and the audit entry `provider.denied`. `GET /api/v1/models?project=` shows only the models that the project can use. |
 | Lab calls | `/api/v1/labs/{lab}/{path}?project=` (`rag`, `prompt`, `schema`, `memory`, `review`) | `GET`: members of the project. Other methods: `engineer` and up (`lab.use`). The studio checks the provider of each model and refuses a corpus or dataset sha256 of another project. Then it sends the call to the lab. The studio does not keep a run record. |
 
 A gate setting can also set `margin`, the largest drop from the baseline that the gate accepts. The value must be lower than the margin of the suite.
@@ -207,15 +226,15 @@ scorer: {name: contains}
 checks:
   match: {min_ci_lower: 0.70}       # lower bound of the confidence interval
   latency: {p95_max_s: 10}
-  vs_baseline: {margin: 0.05, alpha: 0.05}  # at most 5 points worse than the baseline
+  vs_baseline: {margin: 0.05, alpha: 0.025}  # at most 5 points worse than the baseline
 ```
 
 | Suite | Agent type | Dataset |
 |---|---|---|
-| `extraction` | `extraction` | 40 items |
-| `rag` | `rag` | 40 items |
-| `chat` | `chat` | 40 items |
-| `code` | `code` | 50 Python snippets: 34 with security issues on 36 known lines, 16 clean |
+| `extraction` | `extraction` | 75 items |
+| `rag` | `rag` | 75 items |
+| `chat` | `chat` | 75 items |
+| `code` | `code` | 60 Python snippets: 39 with security issues on 41 known lines, 21 clean |
 
 `scripts/build_suite_data.py` makes the datasets from a fixed seed. `scripts/make_code_suite.py` makes the `code` dataset.
 
@@ -226,7 +245,7 @@ checks:
 
 A failed review names no line, so its lines count as missed. bandit, pylint and the AST check run in each review, so the rates measure the whole reviewer, not the model alone. The suite has no baseline comparison.
 
-**Comparison with the baseline.** `vs_baseline` is a non-inferiority test on the same items. For each metric, the studio calculates the difference p_candidate − p_baseline and its one-sided lower bound at level 1 − alpha (Newcombe's paired score interval). The check passes when the lower bound is at least −margin. It fails when the observed difference is −margin or worse. When the observed difference is better than −margin but the interval is too wide, the result is `NOT_ENOUGH_DATA`, and `n_needed` gives the approximate number of items that is enough. Each metric must pass (intersection-union), so there is no multiplicity correction.
+**Comparison with the baseline.** `vs_baseline` is a non-inferiority test on the same items. For each metric, the studio calculates the difference p_candidate − p_baseline and its one-sided lower bound at level 1 − alpha (alpha is 2.5%, like the low end of a rate) (Newcombe's paired score interval). The check passes when the lower bound is at least −margin. It fails when the observed difference is −margin or worse. When the observed difference is better than −margin but the interval is too wide, the result is `NOT_ENOUGH_DATA`, and `n_needed` gives the approximate number of items that is enough. Each metric must pass (intersection-union), so there is no multiplicity correction.
 
 The studio compiles a suite into a normal workflow and runs it. The gate node of the workflow gives the verdict:
 
@@ -240,9 +259,34 @@ The studio compiles a suite into a normal workflow and runs it. The gate node of
 
 The suite hash includes the bytes of the dataset. Thus a change to the data runs the gate again.
 
-**Gate settings of an agent.** A lead can give an agent its own suite, an uploaded dataset version and stricter thresholds (`PUT {agent}/gate-settings`). A threshold can only go up, and a p95 limit only down; a looser value gets HTTP 422. An uploaded dataset must have the fields of the suite. The suite hash then includes the sha256 of the uploaded version and the changed thresholds, so a gate after a change does not reuse an earlier result.
+**A gate asks the agent's own questions.** The gate settings name a dataset of the project. Without one, no gate starts: a result on other data tells nothing about the agent. The dataset in the suite file only shows the format. With fewer rows than `min_n`, the verdict is `NOT_ENOUGH_DATA`; the agent page tells this before the gate.
 
-**Datasets and prompts of a project.** Uploads are immutable: every change is a new version, stored once under its sha256 in `STUDIO_UPLOADS_DIR`. A JSONL dataset is UTF-8, at most 10 MB and 20,000 rows, one JSON object per line; a corpus is a PDF or a text file of at most 10 MB.
+**Gate settings of an agent.** A lead can give an agent its own suite, its dataset and stricter thresholds (`PUT {agent}/gate-settings`). A threshold can only go up, and a p95 limit only down; a looser value gets HTTP 422. An uploaded dataset must have the fields of the suite. The suite hash then includes the sha256 of the uploaded version and the changed thresholds, so a gate after a change does not reuse an earlier result.
+
+**Steps of an agent.** A version can have steps before its answer. Each step gives an output with its name, and a later step uses it in braces:
+
+```yaml
+model: groq-gpt-oss-120b
+prompt: {name: reply, template: "Rule: {rule}\nQuestion: {question}"}
+steps:
+  - {kind: search, name: found, corpus_ref: refund-rules, chunk_size: 300, top_k: 2}
+  - {kind: model, name: rule, model: "llama3.2:3b", template: "{question}\n{found}\nWrite the rule that fits."}
+```
+
+The gate sends each question through all steps. Only the last answer decides. The time of an answer is the time of all steps, and each model call counts in the daily limit. The gate also gives the errors and the time of each step. If the dataset has the field `expected_source` (a phrase that only the right piece has), the gate tells how many wrong answers come from the search. A step cannot use this field. A version with `corpus_ref` and without `steps` searches its documents one time; the prompt uses the result as `{context}`.
+
+**Live address.** `POST /api/v1/live/{project}/{agent}` asks the live version:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/live/support/refund-bot \
+  -H "Authorization: Bearer $EVENBEAM_KEY" -H "Content-Type: application/json" \
+  -d '{"question": "Can I return it after 12 days?"}'
+# {"answer": "Yes.", "version": "support/refund-bot@v4"}
+```
+
+Use an API key of the project with the role `viewer`. The address searches the documents of the last PASS. A new document version thus reaches users only after a gate. The answer is 409 when no version is live, 429 at the daily limit of the project, 502 when a step failed and 503 when a provider does not answer. The studio stores the time and the result of each call for 30 days, and no text.
+
+**Datasets and prompts of a project.** Uploads are immutable: every change is a new version, stored once under its sha256 in `STUDIO_UPLOADS_DIR`. A JSONL dataset is UTF-8, at most 10 MB and 20,000 rows, one JSON object per line; a corpus is a PDF, a Word document (`.docx`) or a text file of at most 10 MB. Of a Word document the studio stores only the text.
 
 **Datasets and corpora by name.** A version can name its corpus (`corpus_ref: hr-handbook`), and the gate settings can name a dataset (`dataset: refund-golden`). The gate then reads the official version of that asset, else its latest version, and writes its sha256 in `resolved`. A sha256 in `corpus_ref` always reads that one version.
 
@@ -322,7 +366,7 @@ If a stopped worker sends its result after the reaper closed the run, the studio
 
 **Run queue.** A new run gets the status `queued`. The queue starts it when the stack has fewer than `STUDIO_MAX_RUNNING` running runs and its project has fewer than `STUDIO_MAX_RUNNING_PER_PROJECT`. A value of 0 means no limit. When more projects wait, the queue starts first the run of the project with the fewest running runs, then the oldest run. Thus one project with many runs does not stop the other projects. The queue starts runs when a run ends, at start of the API and with the reaper. `GET /runs/queue` gives the waiting runs with their place.
 
-**Nightly check.** At `STUDIO_NIGHTLY_HOUR_UTC` the studio checks each production version. It resolves the inputs of the gate again and compares them with the `resolved` of the last gate:
+**Nightly check.** At `STUDIO_NIGHTLY_HOUR_UTC` the studio checks each production version. A platform admin can change the hour or switch the check off in the app (Operate, System, Checks). It resolves the inputs of the gate again and compares them with the `resolved` of the last gate:
 
 | Result | When |
 |---|---|
@@ -332,7 +376,9 @@ If a stopped worker sends its result after the reaper closed the run, the studio
 
 `GET /revalidation/preview` lists the versions that the next check will run, with the changes. An admin can start a check at once with `POST /revalidation/nights`.
 
-**Project quotas.** An admin sets the daily limits of a project with `PUT /admin/projects/{slug}/quota` (`requests_per_day`, `tokens_per_day`; `null` is no limit). A run adds its model calls and tokens when it ends; a lab call adds one request. When a limit is used, a new run, gate or lab call gets HTTP 429 (`quota_exceeded`), and the audit log gets `quota.exceeded`. The counts reset at 00:00 UTC.
+**Quotas.** An admin sets the daily limits of a project with `PUT /admin/projects/{slug}/quota` (`requests_per_day`, `tokens_per_day`), and the daily tokens of each person with `PUT /admin/person-tokens` (everybody) and `PUT /admin/person-tokens/{username}` (one person). `null` is no limit. Each model request counts at once. Before a request, the studio keeps room for the longest answer. When there is no room, it does not send the request: a new run, gate or lab call gets HTTP 429 (`quota_exceeded`), a run that works stops and keeps its answers, and the audit log gets `quota.exceeded`. The live address uses the limits of the project only. The counts reset at 00:00 UTC.
+
+**Estimates.** `POST /estimates?project=` tells the requests, the tokens and the cost of a gate, a run, a lab request or some questions before they start, and the tokens that are left today. The text of the questions and the length of earlier answers give the number. `most_tokens` is the number when each answer is as long as it can be.
 
 ## Upload checks
 
@@ -347,7 +393,7 @@ studio-core stores three kinds of uploads: datasets (JSONL), corpora (PDF or tex
 
 A refused upload gets HTTP 422 with the code `unsafe_file`, and the audit log gets `upload.rejected` with the user, the project, the file name, its sha256 and the reason. The file is not stored.
 
-These checks do not open the file with a parser and do not scan for malware. A quarantine and a scanner without network access are planned after v1.0.0.
+These checks do not open the file with a parser and do not scan for malware. A PDF is then read in its own process, with a limit of time, memory and pages.
 
 **Prompt injection.** A dataset row, a corpus page or a trace can contain text that tells the model to do something else ("ignore the rules above"). The upload checks do not find such text. The model reads it as data in a run, in a gate and in a lab call. Use only corpora and golden sets from sources that you trust, and read the rows of a new dataset version before a gate uses it.
 
@@ -360,8 +406,12 @@ All paths start with `/api/v1`. `{agent}` is `/agents/{agent}?project=<project>`
 | `POST /auth/login`, `POST /auth/logout` | | Sign in, sign out. |
 | `GET /me` | signed in | The user, the teams and the permissions. |
 | `GET, POST /me/api-keys`, `DELETE /me/api-keys/{prefix}` | signed in | API keys of the user. |
-| `GET, POST /users`, `GET /audit` | admin | Users, audit log. |
-| `PATCH /users/{username}`, `PUT /users/{username}/password` | admin | Deactivate or activate a user; set a new password for a user. |
+| `GET, POST /users`, `GET /audit`, `POST /audit/search` | admin | Users, audit log. The log has the filters `action`, `actor`, `since` and `until`, and a search by area and text. |
+| `GET /me/sessions`, `DELETE /me/sessions/{id}`, `/me/two-step` | signed in | The browsers where you are signed in, the end of one of them, and the two-step sign-in. |
+| `PATCH /users/{username}`, `POST /users/{username}/password-link`, `POST /users/{username}/sign-out` | admin | Deactivate or activate a user; make a password link for a user; end the sessions of a user. |
+| `GET, POST /password-links/{token}` | the link | Read a password link; set the own password with it. |
+| `GET /me/password-links`, `POST /me/password-links/cancel` | signed in | The links that an admin made for you; stop the open one. |
+| `PATCH /me` | signed in | Change your display name. |
 | `PUT /me/password` | signed in | Change your own password. The other sessions end. |
 | `GET, POST /teams/{team}/invites`, `DELETE /teams/{team}/invites/{prefix}` | `team.members` | Invite links of a team. The token is in the `POST` answer only. |
 | `GET /invites/{token}`, `POST /invites/{token}/accept` | | The team and the roles of a link; sign up and sign in. |
@@ -387,23 +437,31 @@ All paths start with `/api/v1`. `{agent}` is `/agents/{agent}?project=<project>`
 | `GET, POST /assets`, `GET /assets/{id}` | signed in / `asset.write` | Datasets (JSONL) and corpora (PDF, TXT) of the project with their versions. `POST` is a multipart upload; it gives version 1. |
 | `POST /assets/{id}/versions`, `POST /assets/{id}/rows` | `asset.write` | A new version from a file, or from edited rows. The same content gives the existing version (`created: false`). |
 | `GET /assets/{id}/versions/{n}/rows` | signed in | The rows of one dataset version. |
+| `POST /assets/check` | `asset.write` | What the studio reads in a file: the rows and fields, or the text. It saves nothing. |
+| `GET /assets/{id}/versions/{n}/text?offset=&limit=&find=` | signed in | The text of a document, and where the searched words are. |
+| `POST /assets/{id}/versions/{n}/pieces` | signed in | The pieces that an agent gets for a question. |
 | `GET /assets/{id}/versions/{n}/file` | signed in | The stored file of one version. |
 | `POST /assets/{id}/rows:append` | `asset.write` | A new dataset version: the rows of the latest version, then the new rows (e.g. bad memory turns for the golden set). |
 | `GET, POST /prompts`, `GET /prompts/{id}`, `POST /prompts/{id}/versions` | signed in / `asset.write` | The prompt store: saved prompts with immutable versions and the agent versions that use each. |
 | `GET /prompts/{id}/diff?base=&head=` | signed in | Line diff of the system text and the template of two versions. |
 | `GET /prompts/in-use` | `version.read` | The prompts in the specs of agent versions. |
 | `GET, PUT {agent}/gate-settings` | `agent.read` / `agent.update` | The suite, dataset version and stricter thresholds of the agent's gates. The dataset must be in the agent's project. |
-| `GET, POST {agent}/datasets` | `agent.read` / `agent.update` | Each dataset version that the agent's gates read (sha256, rows, gates, last verdict). `POST` copies the suite's dataset into a new dataset of the project, and the gates use it. |
+| `GET {agent}/datasets` | `agent.read` | Each dataset version that the agent's gates read (sha256, rows, gates, last verdict), and the number of rows that a verdict needs. |
 | `GET, POST /imports`, `GET /imports/{id}` | `asset.read` / `asset.write` | Trace imports. `POST` is a multipart upload (`format`, `file`). |
 | `PUT /imports/{id}/mapping`, `GET /imports/{id}/candidates?status=` | `asset.write` / `asset.read` | Map the fields; list the candidate rows. |
 | `PATCH /candidates/{id}`, `POST /imports/{id}/accept` | `asset.write` | Edit or reject a candidate; accept candidates into a dataset as one new version. |
-| `GET /observability` | signed in | Latency p50/p95/p99, TTFT, tokens and rejections per key and model, from the gateway metrics. |
-| `POST /runs`, `GET /runs?workflow_id=`, `GET /runs/{id}` | `run.create` / `run.read` | Workflow runs. A run with `workflow_version_id` belongs to that saved workflow version; the workflow must be the same as the version. A run with a node of a lab that the deployment does not run gets 422 before it starts. `GET /runs/{id}` gives `usage`: tokens per model (generate nodes and the RAG judge) and the cost. |
+| `GET /observability` | signed in | The requests and tokens of the user's projects in the last 30 days. Admins and auditors also get latency p50/p95/p99, TTFT, tokens and rejections per key and model, from the gateway metrics. |
+| `POST /runs`, `GET /runs?workflow_id=`, `GET /runs/{id}` | `run.create` / `run.read` | Workflow runs. A run with `workflow_version_id` belongs to that saved workflow version; the workflow must be the same as the version. A run with a node of a lab that the deployment does not run gets 422 before it starts. `GET /runs/{id}` gives `usage`: tokens per model (generate and agent_flow nodes and the RAG judge) and the cost. |
+| `POST /live/{project}/{agent}`, `GET .../use` | `agent.ask` / `agent.read` | A question to the live version, and the answers, errors and p95 of today. |
+| `POST /projects/{slug}/try-flow` | `run.create` | One question through a flow that is not saved yet, with the output of each step. |
 | `GET /runs/{id}/version-spec` | `run.read` | An agent version spec from the model, prompt and RAG nodes of a run. `missing` names the parts that the run does not have; `choices` lists the values of a grid. |
 | `GET /runs/compare?a=&b=` | `run.read` | Two runs side by side: config differences of the nodes with the same id, rates with interval and n, latency p50/p95 with n, TTFT p50/p95 and tokens per second, gate verdicts and lab numbers. |
 | `GET, POST /workflows`, `GET /workflows/{id}` | signed in / `run.create` | Saved Studio workflows with their versions. |
 | `POST /workflows/{id}/versions`, `GET /workflows/{id}/versions/{n}` | `run.create` / signed in | A new version (the same workflow gives the existing one; node positions alone do not make a version); one version with its YAML and layout. |
-| `POST /runs/{id}/stop` | `run.stop` | Stop a queued or running run. 409 when it has ended. |
+| `POST /runs/{id}/pause`, `POST /runs/{id}/resume` | `run.stop` | Hold a queued or running run, and let the same run go on. The run keeps its answers and frees its place in the queue. Nodes that do not ask a model start again. A resume gives 409 when the dataset files changed. |
+| `POST /runs/{id}/stop` | `run.stop` | Stop a queued, running or paused run. 409 when it has ended. |
+| `POST /runs/{id}/continue` | `run.create` | Start a new run with the answers of a run that stopped or failed. |
+| `GET /runs/{id}/nodes/{node}/answers?after=` | `run.read` | The answers of a node in a run that did not succeed yet. |
 | `GET /runs/{id}/events` | `run.read` | Server-sent events of a run. |
 | `GET /nodes`, `POST /workflows/validate` | signed in | Node catalog, workflow check. |
 | `GET /health`, `GET /metrics` (no prefix) | | Liveness, Prometheus metrics. |
@@ -433,7 +491,7 @@ Swagger UI is at `/docs`. Click **Authorize** and paste an API key: a bearer key
 | `GATEWAY_URL` | `OLLAMA_HOST`, else `http://localhost:8080` | URL of evenbeam-gateway. |
 | `REVIEW_LAB_URL`, `MEMORY_LAB_URL`, `SCHEMA_LAB_URL`, `PROMPT_LAB_URL`, `RAG_LAB_URL` | `http://<lab service>:8000` | URLs of the lab services for the lab nodes. A lab whose host name does not resolve is not installed: its compose profile does not run. |
 | `GATEWAY_ADMIN_KEY_FILE` | | A file with `LLM_API_KEY=<admin key>`, for the Providers page. Only studio-core needs it. |
-| `CORS_ALLOWED_ORIGINS` | `localhost:5173`, `localhost:3000` | Origins of the UI. |
+| `CORS_ALLOWED_ORIGINS` | none | Other origins that can call the API with the session of a user. The UI does not need it: it has the API on its own origin. |
 
 ### Database migrations
 
@@ -450,7 +508,7 @@ alembic revision --autogenerate --rev-id 0004 -m "add column x"
 
 A lab node sends one request to a lab service and gives the JSON answer on its `lab_result` output. The studio does not import the labs. Each lab runs as its own service. The node config is the request body, thus the canvas makes the form from the config schema.
 
-The labs also run alone: the UI lab pages call them directly, without a workflow. A lab node is the same lab call as a step of a multi-step workflow.
+The labs also run alone: the lab pages of the UI call them through the studio, without a workflow. A lab node is the same lab call as a step of a multi-step workflow.
 
 | Node type | Lab | Request | Answer model |
 |---|---|---|---|
@@ -484,8 +542,8 @@ The tests use SQLite in memory or in `/dev/shm`, `fakeredis` for Valkey, fake la
 
 - An SSE client that connects late does not get the earlier events of a run. The first event is a snapshot of the run, thus the client has the current state.
 - A lab node calls its lab one time, with no retry.
-- The upload checks are light: no parser, no malware scan, and no prompt injection check (see [Upload checks](#upload-checks)).
-- The lab ports (8002 to 8006) stay open for development. A direct call to a lab does not go through the role and provider checks. Close these ports in production.
+- The upload checks are light: no malware scan and no prompt injection check (see [Upload checks](#upload-checks)).
+- A direct call to a lab does not go through the role and provider checks. In the platform stack the labs have no port on your computer; `docker-compose.dev-ports.yml` opens them for development only.
 
 ## License
 

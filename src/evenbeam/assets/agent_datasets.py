@@ -1,5 +1,5 @@
 """The datasets of one agent: which versions its gates read, with what
-result, and a new golden set for it."""
+result."""
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,20 +14,17 @@ from evenbeam.db.tables import (
     AssetVersionRow,
     GateRunRow,
 )
-from evenbeam.errors import InvalidInputError
 from evenbeam.gates.models import GateSettings
 from evenbeam.gates.settings import GateSettingsService
 from evenbeam.gates.suites import SuiteStore
 from evenbeam.projects import ProjectScope
 
 from .models import (
-    AgentDatasetCreate,
     AgentDatasets,
     AgentDatasetUse,
     AssetKind,
     DatasetSource,
 )
-from .service import AssetService
 
 
 class AgentDatasetService:
@@ -38,13 +35,11 @@ class AgentDatasetService:
         self,
         database: Database,
         policy: AccessPolicy,
-        assets: AssetService,
         settings: GateSettingsService,
         suites: SuiteStore,
     ) -> None:
         self._database = database
         self._scope = ProjectScope(policy)
-        self._assets = assets
         self._settings = settings
         self._suites = suites
 
@@ -57,13 +52,12 @@ class AgentDatasetService:
             )
             agent = await RegistryService.find_agent(session, row, agent_slug)
             suite_name = GateSettingsService.suite_name(agent)
-            current = self._suites.dataset_sha256(
-                await self._settings.effective(session, agent)
-            )
+            current = await self._settings.dataset(session, agent)
             uses = await self._uses(session, agent)
             shas = set(uses) | ({current} if current else set())
-            uploaded = await self._uploaded(session, agent, shas)
-            base = self._suites.load(suite_name)
+            used = GateSettings.model_validate(agent.gate_settings or {})
+            uploaded = await self._uploaded(session, agent, shas, used)
+            base = await self._settings.library.load(session, row.id, suite_name)
             default_sha = self._suites.dataset_sha256(base)
             versions = [
                 self._use(
@@ -77,46 +71,12 @@ class AgentDatasetService:
             ]
         versions.sort(key=self._order)
         return AgentDatasets(
-            agent=agent_slug, project=row.slug, suite=suite_name, versions=versions
+            agent=agent_slug,
+            project=row.slug,
+            suite=suite_name,
+            min_rows=SuiteStore.resolve(base, used, None).least_samples(),
+            versions=versions,
         )
-
-    async def create(
-        self,
-        principal: Principal,
-        project: str | None,
-        agent_slug: str,
-        body: AgentDatasetCreate,
-    ) -> AgentDatasets:
-        """A copy of the suite's dataset as a new dataset of the agent's
-        project; the agent's gates read it from now on."""
-        async with self._database.session() as session:
-            row = await self._scope.require(session, principal, project, "agent.update")
-            await self._scope.check(session, principal, row, "asset.write", write=True)
-            agent = await RegistryService.find_agent(session, row, agent_slug)
-            suite_name = GateSettingsService.suite_name(agent)
-            settings = GateSettings.model_validate(agent.gate_settings or {})
-            project_slug = row.slug
-        found = self._suites.dataset_file(self._suites.load(suite_name))
-        if found is None:
-            raise InvalidInputError(f"suite {suite_name} has no dataset file to copy")
-        content, filename = found
-        detail = await self._assets.create(
-            principal,
-            AssetKind.DATASET,
-            body.name,
-            body.description,
-            filename,
-            content,
-            suite_name,
-            project_slug,
-        )
-        await self._settings.put(
-            principal,
-            project_slug,
-            agent_slug,
-            settings.model_copy(update={"dataset_version_id": detail.latest.id}),
-        )
-        return await self.of_agent(principal, project_slug, agent_slug)
 
     @staticmethod
     async def _uses(
@@ -138,10 +98,10 @@ class AgentDatasetService:
 
     @staticmethod
     async def _uploaded(
-        session: AsyncSession, agent: AgentRow, shas: set[str]
+        session: AsyncSession, agent: AgentRow, shas: set[str], used: GateSettings
     ) -> dict[str, tuple[AssetVersionRow, str]]:
-        """sha256 -> the first dataset version of the agent's project with
-        that content, and the dataset name."""
+        """sha256 -> a dataset version of the agent's project with that content,
+        and the dataset name: the one that the settings name, else the first."""
         if not shas:
             return {}
         rows = await session.execute(
@@ -156,7 +116,9 @@ class AgentDatasetService:
         )
         found: dict[str, tuple[AssetVersionRow, str]] = {}
         for version, name in rows.tuples():
-            found.setdefault(version.sha256, (version, name))
+            named = name == used.dataset or version.id == used.dataset_version_id
+            if named or version.sha256 not in found:
+                found[version.sha256] = (version, name)
         return found
 
     @staticmethod

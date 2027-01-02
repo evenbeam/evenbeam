@@ -4,17 +4,27 @@ import json
 from pathlib import Path
 from typing import Any, ClassVar
 
+import httpx
+
 from evenbeam.client.lab_directory import LabDirectory
+from evenbeam.client.labs import LabClient
 from evenbeam.client.models import ChatMessage, ChatReply, LabStatus
 from evenbeam.engine import Workflow, WorkflowEdge, WorkflowNode
-from evenbeam.providers import ProviderReport, ProviderStatus
+from evenbeam.providers import (
+    ModelStatus,
+    OllamaReport,
+    OllamaServer,
+    ProviderReport,
+    ProviderStatus,
+    UpstreamModels,
+)
 
 
 class FakeChatClient:
     """Answers like a model that labels support tickets.
 
     - "good": always the right label, as JSON
-    - "bad": the wrong label for every item whose index is a multiple of 3
+    - "bad": the wrong label for 35 of the 75 items
     - "down": every call fails
     """
 
@@ -23,6 +33,10 @@ class FakeChatClient:
     def __init__(self, truth: dict[str, str]) -> None:
         self.truth = truth  # ticket text -> label
         self.calls = 0
+        self.loaded: list[str] = []
+
+    async def load(self, model: str) -> None:
+        self.loaded.append(model)
 
     async def chat(
         self,
@@ -34,9 +48,17 @@ class FakeChatClient:
         self.calls += 1
         if model == "down":
             raise ConnectionError("model is down")
+        if model == "copy":
+            # The first step of a flow: it gives its text to the next one.
+            return ChatReply(
+                output=messages[-1].content,
+                latency_s=0.3,
+                prompt_tokens=20,
+                completion_tokens=8,
+            )
         text = messages[-1].content.removeprefix("Ticket: ")
         label = self.truth[text]
-        if model == "bad" and int(text.split("#")[1]) % 3 == 0:
+        if model == "bad" and int(text.split("#")[1]) % 9 < 4:
             label = next(other for other in self.LABELS if other != label)
         return ChatReply(
             output=json.dumps({"label": label}),
@@ -46,8 +68,27 @@ class FakeChatClient:
         )
 
 
+class SearchLab:
+    """A RAG lab: the first line of the document is the only piece."""
+
+    def __init__(self) -> None:
+        self.bodies: list[dict[str, Any]] = []
+
+    def client(self) -> LabClient:
+        return LabClient(
+            {"rag": "http://rag-lab"}, transport=httpx.MockTransport(self.handle)
+        )
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        piece = body["raw_text"].splitlines()[0]
+        results = [{"query": query, "chunks": [piece]} for query in body["queries"]]
+        return httpx.Response(200, json={"collection": "kb", "results": results})
+
+
 class TicketDataset:
-    SIZE = 40
+    SIZE = 75
 
     @classmethod
     def write(cls, folder: Path) -> dict[str, str]:
@@ -172,10 +213,20 @@ class FakeModelDirectory:
     """
 
     def __init__(self) -> None:
+        # None: any name is fine. A list: only these models exist.
+        self.served: list[str] | None = None
         self.digests = {"good": "sha256:aaa", "bad": "sha256:bbb"}
+        # The models in memory; None: the gateway does not say.
+        self.loaded: set[str] | None = None
+
+    async def models(self) -> list[str] | None:
+        return self.served
 
     async def model_providers(self) -> dict[str, str]:
         return {"good": "ollama", "bad": "ollama", "fast": "ollama"}
+
+    async def awake(self) -> set[str] | None:
+        return self.loaded
 
     async def tags(self) -> list[dict]:
         models = [
@@ -201,6 +252,9 @@ class FakeLabDirectory:
     async def missing(self, labs: set[str]) -> list[str]:
         return sorted(labs - self.installed_labs)
 
+    async def turned_off(self, labs: set[str]) -> list[str]:
+        return []
+
     async def statuses(self) -> list[LabStatus]:
         return [
             LabStatus(
@@ -216,12 +270,20 @@ class FakeLabDirectory:
 class FakeGatewayAdmin:
     """The admin API of a gateway with Ollama (local) and Groq (remote)."""
 
+    hidden: ClassVar[set[str]] = set()
+
     def __init__(self) -> None:
+        self.mode = "allowlist"
+        self.not_ready: set[str] = set()
         self.allowlist = ["api.groq.com"]
+        self.keys: dict[str, str] = {}
+        self.added: dict[str, str] = {}
+        self.models: dict[str, tuple[str, str]] = {}
+        self.ollama_url = "http://ollama:11434"
 
     async def providers(self) -> ProviderReport:
         return ProviderReport(
-            egress_mode="allowlist",
+            egress_mode=self.mode,
             allowlist=list(self.allowlist),
             providers=[
                 ProviderStatus(
@@ -231,7 +293,8 @@ class FakeGatewayAdmin:
                     host="api.groq.com",
                     key_env="GROQ_API_KEY",
                     key_set=True,
-                    allowed="api.groq.com" in self.allowlist,
+                    key_source="app" if "groq" in self.keys else "env",
+                    allowed=any(host == "api.groq.com" for host in self.allowlist),
                 ),
                 ProviderStatus(
                     name="ollama",
@@ -240,14 +303,76 @@ class FakeGatewayAdmin:
                     host="ollama",
                     key_env="",
                     key_set=False,
+                    key_source="none",
                     allowed=True,
                 ),
+                *(
+                    ProviderStatus(
+                        name=name,
+                        kind="openai_compat",
+                        local=False,
+                        host=url,
+                        key_env="",
+                        key_set=name in self.keys,
+                        allowed=False,
+                        added=True,
+                    )
+                    for name, url in self.added.items()
+                ),
+            ],
+            models=[
+                ModelStatus(name=name, provider=provider, model=model, added=True)
+                for name, (provider, model) in self.models.items()
             ],
         )
 
-    async def set_allowlist(self, hosts: list[str]) -> ProviderReport:
-        self.allowlist = sorted(set(hosts))
+    async def set_egress(
+        self, mode: str | None, hosts: list[str] | None
+    ) -> ProviderReport:
+        self.mode = mode or self.mode
+        if hosts is not None:
+            self.allowlist = sorted(set(hosts))
         return await self.providers()
+
+    async def set_key(self, provider: str, key: str | None) -> ProviderReport:
+        if key is None:
+            self.keys.pop(provider, None)
+        else:
+            self.keys[provider] = key
+        return await self.providers()
+
+    async def add_provider(self, name: str, base_url: str) -> ProviderReport:
+        self.added[name] = base_url
+        return await self.providers()
+
+    async def remove_provider(self, name: str) -> ProviderReport:
+        self.added.pop(name)
+        return await self.providers()
+
+    async def upstream_models(self, provider: str) -> UpstreamModels:
+        return UpstreamModels(provider=provider, models=["a", "b"])
+
+    async def add_model(self, name: str, provider: str, model: str) -> ProviderReport:
+        self.models[name] = (provider, model)
+        return await self.providers()
+
+    async def remove_model(self, name: str) -> ProviderReport:
+        self.models.pop(name)
+        return await self.providers()
+
+    async def ollama(self) -> OllamaReport:
+        return OllamaReport(
+            url=self.ollama_url,
+            connected=True,
+            changed=self.ollama_url != "http://ollama:11434",
+            found=[
+                OllamaServer(url=self.ollama_url, models=["good"], this_computer=True)
+            ],
+        )
+
+    async def set_ollama(self, url: str | None) -> OllamaReport:
+        self.ollama_url = url or "http://ollama:11434"
+        return await self.ollama()
 
     async def close(self) -> None:
         return None

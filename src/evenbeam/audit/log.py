@@ -1,9 +1,10 @@
 """Writes and reads the audit log."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from evenbeam.db import Database
@@ -60,10 +61,16 @@ class AuditLog:
         project_id: int | None = None,
         actor: str | None = None,
         kind: str | None = None,
+        kinds: Sequence[str] = (),
+        search: str | None = None,
         before: int | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> list[AuditEntry]:
         """Newest first. ``kind``: the first part of the action (``gate``,
-        ``version``, ``asset`` ...); ``before``: entries older than this id."""
+        ``version``, ``asset`` ...), ``kinds``: one of these; ``search``: a
+        part of the person, the action or the target; ``before``: entries older than this id;
+        ``since`` and ``until``: the time, without ``until`` itself."""
         query = (
             select(AuditRow, UserRow.username)
             .outerjoin(UserRow, AuditRow.actor_id == UserRow.id)
@@ -78,8 +85,29 @@ class AuditLog:
             query = query.where(UserRow.username == actor)
         if kind:
             query = query.where(AuditRow.action.startswith(f"{kind}."))
+        if kinds:
+            query = query.where(
+                or_(*[AuditRow.action.startswith(f"{one}.") for one in kinds])
+            )
+        if search:
+            query = query.where(
+                or_(
+                    *[
+                        column.icontains(search, autoescape=True)
+                        for column in (
+                            UserRow.username,
+                            AuditRow.action,
+                            AuditRow.target,
+                        )
+                    ]
+                )
+            )
         if before is not None:
             query = query.where(AuditRow.id < before)
+        if since is not None:
+            query = query.where(AuditRow.at >= since)
+        if until is not None:
+            query = query.where(AuditRow.at < until)
         async with self._database.session() as session:
             rows = await session.execute(query)
             return [

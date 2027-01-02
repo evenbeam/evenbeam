@@ -197,7 +197,7 @@ class RagBenchmarkConfig(NodeConfig):
     models: list[str] = Field(min_length=1)
     judge_model: str | None = Field(
         default=None,
-        description="Scores faithfulness and relevance; empty: the lab's default",
+        description="Scores faithfulness and relevance. Empty: the lab's default",
     )
 
     @model_validator(mode="after")
@@ -250,7 +250,7 @@ class PromptRunNode(LabNode):
     spec = LabNode.lab_spec(
         "prompt_run",
         "Prompt run",
-        "Prompt lab: one prompt, run 1 to 5 times; outputs and determinism.",
+        "Prompt lab: one prompt, run 1 to 5 times. Outputs and determinism.",
     )
     config_model = PromptRunConfig
     config: PromptRunConfig

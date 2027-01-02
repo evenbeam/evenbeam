@@ -7,9 +7,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from node_fakes import FakeChatClient
 from studio_client import StudioTestClient
 
 from evenbeam.client.labs import LabClient
+from evenbeam.demo.golden import DemoQuestions
 from evenbeam.nodes import StudioCatalog
 from evenbeam.nodes.payloads import Prediction, Predictions
 from evenbeam.nodes.review import FindingsScorerConfig, FindingsScorerNode
@@ -105,15 +107,21 @@ class FakeReviewLab:
 
 class TestCodeGate:
     def test_reviewer_versions_pass_and_fail_on_the_golden_set(self, tmp_path):
-        lab = FakeReviewLab()
+        lab, chat = FakeReviewLab(), FakeChatClient({})
         catalog = StudioCatalog.build(
-            {"lab_client": lab.client(), "datasets_dir": str(ROOT / "datasets")}
+            {
+                "lab_client": lab.client(),
+                "chat_client": chat,
+                "datasets_dir": str(ROOT / "datasets"),
+                "uploads_dir": tmp_path / "uploads",
+            }
         )
         with StudioTestClient.admin(
             tmp_path,
             catalog,
             datasets_dir=str(ROOT / "datasets"),
             suites_dir=str(ROOT / "suites"),
+            uploads_dir=str(tmp_path / "uploads"),
         ) as (admin, studio):
             admin.post("/api/v1/teams", json={"slug": "platform", "name": "Platform"})
             StudioTestClient.join(admin, "platform")
@@ -121,6 +129,7 @@ class TestCodeGate:
                 "/api/v1/teams/platform/agents",
                 json={"slug": "reviewer", "type": "code"},
             )
+            DemoQuestions(admin).give("platform", "reviewer", "code")
             verdicts = {}
             for model in ("good", "blind"):
                 spec = {
@@ -140,8 +149,16 @@ class TestCodeGate:
         good, blind = verdicts["good"], verdicts["blind"]
         assert good["suite"] == "code@1"
         assert good["verdict"] == "PASS", good["summary"]
+        # The start of a local model is not in the time of its first answer.
+        assert chat.loaded == ["good", "blind"]
         rates = {rate["name"]: rate for rate in good["summary"]["rates"]}
-        assert rates["security_recall"]["k"] == rates["security_recall"]["n"] == 36
+        marked = sum(
+            len(str(i["security_lines"]).split(","))
+            for i in GOLDEN
+            if i["security_lines"]
+        )
+        recall = rates["security_recall"]
+        assert recall["k"] == recall["n"] == marked
         assert blind["verdict"] == "FAIL"
-        assert len(lab.bodies) == 100
+        assert len(lab.bodies) == 2 * len(GOLDEN)
         assert lab.bodies[0]["instructions"] == "Flag every use of eval."

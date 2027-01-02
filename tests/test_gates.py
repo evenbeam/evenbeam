@@ -5,6 +5,7 @@ from gate_setup import AGENT, GateStudio
 
 from evenbeam.agents import VersionSpec
 from evenbeam.engine import WorkflowValidator
+from evenbeam.errors import NotFoundError
 from evenbeam.gates import Suite, SuiteCompiler, SuiteStore
 from evenbeam.nodes import StudioCatalog
 
@@ -67,6 +68,23 @@ class TestGateRuns:
         assert result["verdict"] == "FAIL"
         assert gates.promote(bad) == 403
 
+    def test_the_list_of_runs_tells_the_verdict_and_the_gate(self, gates):
+        passed = gates.gate(gates.version("good"))
+        broken = gates.gate(gates.version("down"))
+
+        runs = {
+            run["id"]: run
+            for run in gates.admin.get(
+                "/api/v1/runs", params={"project": "support"}
+            ).json()
+        }
+
+        assert runs[passed["run_id"]]["verdict"] == "PASS"
+        assert runs[passed["run_id"]]["gate_id"] == passed["id"]
+        assert runs[broken["run_id"]]["verdict"] is None
+        one = gates.admin.get(f"/api/v1/runs/{passed['run_id']}").json()
+        assert (one["verdict"], one["gate_id"]) == ("PASS", passed["id"])
+
     def test_same_inputs_reuse_the_result_without_model_calls(self, gates):
         number = gates.version("good")
         first = gates.gate(number)
@@ -84,9 +102,8 @@ class TestGateRuns:
     def test_changed_data_is_not_reused(self, gates, tmp_path):
         number = gates.version("good")
         first = gates.gate(number)
-        with (tmp_path / "tickets.jsonl").open("a", encoding="utf-8") as data:
-            data.write('{"id": "extra", "text": "ticket #40", "label": "no_refund"}\n')
-        gates.models.truth["ticket #40"] = "no_refund"
+        gates.add_question(tmp_path, "ticket #75", "no_refund")
+        gates.models.truth["ticket #75"] = "no_refund"
 
         second = gates.gate(number)
         assert second["reused"] is False
@@ -129,6 +146,12 @@ class TestSuites:
             for baseline in (spec, None):
                 workflow = SuiteCompiler(suite).compile("t/a@v1", spec, baseline)
                 assert WorkflowValidator(catalog).validate(workflow) == [], name
+
+    @pytest.mark.parametrize("name", ["a" * 5000, "../chat", "chat\0", "", "."])
+    def test_a_name_that_is_no_suite_is_not_found(self, name):
+        store = SuiteStore(str(self.ROOT / "suites"), str(self.ROOT / "datasets"))
+        with pytest.raises(NotFoundError):
+            store.load(name)
 
     def test_inconsistent_suite_is_rejected(self):
         with pytest.raises(ValueError, match="needs a scorer"):

@@ -62,18 +62,20 @@ class TestUploadRules:
 
     def test_size_and_row_limits(self, monkeypatch):
         monkeypatch.setattr(UploadRules, "MAX_ROWS", 2)
-        with pytest.raises(InvalidInputError, match="3 rows; the limit is 2"):
+        with pytest.raises(InvalidInputError, match="3 rows. The limit is 2"):
             self.rules.check(AssetKind.DATASET, "s.jsonl", Jsonl.tickets(3))
         monkeypatch.setattr(UploadRules, "MAX_BYTES", 10)
         with pytest.raises(InvalidInputError, match="limit is 10"):
             self.rules.check(AssetKind.CORPUS, "doc.txt", b"x" * 11)
 
     def test_kind_decides_the_file_types(self):
-        with pytest.raises(InvalidInputError, match="a dataset must be a .jsonl"):
+        with pytest.raises(
+            InvalidInputError, match="a dataset must be a .csv or .jsonl"
+        ):
             self.rules.check(AssetKind.DATASET, "doc.pdf", b"%PDF-1.7")
         with pytest.raises(InvalidInputError, match="not a PDF"):
             self.rules.check(AssetKind.CORPUS, "doc.pdf", b"hello")
-        checked = self.rules.check(AssetKind.CORPUS, "DOC.PDF", b"%PDF-1.7 ...")
+        checked = self.rules.check(AssetKind.CORPUS, "DOC.PDF", b"%PDF-1.7 ... %%EOF")
         assert checked.rows is None and checked.fields == []
 
 
@@ -119,7 +121,7 @@ class TestAssetApi:
         assert asset["latest"]["fields"] == ["id", "text", "label"]
         assert asset["project"] == "support"
         listed = gates.users["viewer"].get(ASSETS, params={"kind": "dataset"}).json()
-        assert [item["name"] for item in listed] == ["golden"]
+        assert [item["name"] for item in listed] == ["golden", "tickets"]
 
     def test_upload_without_suite_fields_is_refused(self, gates):
         content = Jsonl.of([{"text": "no label"}])
@@ -214,6 +216,54 @@ class TestAssetApi:
         assert asset["kind"] == "corpus" and asset["latest"]["media_type"] == "txt"
         response = gates.admin.get(f"{ASSETS}/{asset['id']}/versions/1/rows")
         assert response.status_code == 422
+
+    def test_text_and_places_of_a_document(self, gates):
+        asset = self.upload(
+            gates.admin, kind="corpus", content=b"Refund in 30 days.\nNo refund later."
+        ).json()
+        url = f"{ASSETS}/{asset['id']}/versions/1/text"
+
+        text = gates.users["viewer"].post(url, json={"find": "refund", "limit": 6})
+
+        assert text.status_code == 200, text.text
+        assert text.json() == {
+            "characters": 35,
+            "offset": 0,
+            "text": "Refund",
+            "places": [0, 22],
+        }
+        rows = self.upload(gates.admin, name="rows").json()
+        wrong = gates.admin.post(f"{ASSETS}/{rows['id']}/versions/1/text", json={})
+        assert wrong.status_code == 422
+
+    def test_pieces_that_an_agent_gets(self, gates):
+        asset = self.upload(
+            gates.admin, kind="corpus", content=b"Refund in 30 days.\nOther line."
+        ).json()
+
+        found = gates.admin.post(
+            f"{ASSETS}/{asset['id']}/versions/1/pieces", json={"question": "Refund?"}
+        )
+
+        assert found.status_code == 200, found.text
+        assert found.json()["pieces"] == ["Refund in 30 days."]
+
+    def test_a_file_is_checked_without_an_upload(self, gates):
+        def check(name: str, content: bytes, kind: str, user=gates.admin):
+            return user.post(
+                f"{ASSETS}/check", data={"kind": kind}, files={"file": (name, content)}
+            )
+
+        rows = check("a.jsonl", Jsonl.tickets(), "dataset").json()
+        assert (rows["rows"], len(rows["sample"]), rows["text"]) == (3, 3, None)
+        text = check("a.txt", b"Refund policy.", "corpus").json()
+        assert (text["characters"], text["text"]) == (14, "Refund policy.")
+        bad = check("a.jsonl", b"{}\nnot json", "dataset")
+        assert bad.status_code == 422 and "line 2" in bad.text
+        names = [asset["name"] for asset in gates.admin.get(ASSETS).json()]
+        assert names == ["tickets"]
+        viewer = check("a.txt", b"Refund policy.", "corpus", gates.users["viewer"])
+        assert viewer.status_code == 200  # into the own project of the viewer
 
     def test_file_of_a_version(self, gates):
         asset = self.upload(

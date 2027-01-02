@@ -13,14 +13,17 @@ from sqlalchemy import (
     Date,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     false,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from .sealed import SealedJson, SealedText
 from .types import UtcDateTime
 
 
@@ -40,18 +43,21 @@ class RunRow(Base):
     workflow_name: Mapped[str] = mapped_column(String(200), index=True)
     # The workflow as it was when the run started, so a later edit of the
     # workflow does not change what the run shows.
-    workflow: Mapped[dict[str, Any]]
-    params: Mapped[dict[str, Any]]
+    # A question that somebody typed for a trial is in both.
+    workflow: Mapped[dict[str, Any]] = mapped_column(SealedJson)
+    params: Mapped[dict[str, Any]] = mapped_column(SealedJson)
     status: Mapped[str] = mapped_column(String(20), index=True)
     created_at: Mapped[datetime] = mapped_column(index=True)
     finished_at: Mapped[datetime | None]
     # Set when the run stopped outside the engine, e.g. a worker crash.
-    error: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(SealedText)
     # Written by the executor while the run executes; a run without a
     # fresh heartbeat lost its worker.
     heartbeat_at: Mapped[datetime | None]
     # When the queue gave the run to an executor; None while it is queued.
     launched_at: Mapped[datetime | None]
+    # How many times the worker of the run was lost.
+    lost: Mapped[int] = mapped_column(Integer, default=0)
     # The saved workflow version the run started from; empty for an unsaved
     # workflow and for a gate.
     workflow_version_id: Mapped[int | None] = mapped_column(
@@ -59,6 +65,15 @@ class RunRow(Base):
     )
     project_id: Mapped[int] = mapped_column(
         ForeignKey("projects.id", ondelete="RESTRICT"), index=True
+    )
+    # The stopped or broken run whose answers this run uses.
+    continue_from: Mapped[str | None] = mapped_column(String(32))
+    # The hash of the dataset files that the workflow names by path; empty
+    # when it names none. A continued run needs the same files.
+    file_print: Mapped[str | None] = mapped_column(String(64))
+    # Who pays with their daily tokens; None: the system.
+    started_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
     )
 
     nodes: Mapped[list["NodeRunRow"]] = relationship(
@@ -85,11 +100,28 @@ class NodeRunRow(Base):
     attempts: Mapped[int] = mapped_column(default=0)
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
-    outputs: Mapped[dict[str, Any] | None]
+    outputs: Mapped[dict[str, Any] | None] = mapped_column(SealedJson)
     error_type: Mapped[str | None] = mapped_column(String(100))
-    error_message: Mapped[str | None] = mapped_column(Text)
+    error_message: Mapped[str | None] = mapped_column(SealedText)
+    # How many answers the node wants; None: it asks for none.
+    total: Mapped[int | None]
 
     run: Mapped[RunRow] = relationship(back_populates="nodes")
+
+
+class RunAnswerRow(Base):
+    """One answer of a run that did not succeed yet, kept as it arrived."""
+
+    __tablename__ = "run_answers"
+    __table_args__ = (UniqueConstraint("run_id", "node_id", "item_id", "rerun"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
+    node_id: Mapped[str] = mapped_column(String(100))
+    item_id: Mapped[str] = mapped_column(Text)
+    rerun: Mapped[int]
+    row: Mapped[dict[str, Any]] = mapped_column(SealedJson)
+    at: Mapped[datetime]
 
 
 class UserRow(Base):
@@ -97,12 +129,19 @@ class UserRow(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(64), unique=True)
-    display_name: Mapped[str] = mapped_column(String(200))
+    display_name: Mapped[str] = mapped_column(SealedText)
     # argon2id hash; None for a service account that signs in with keys only.
     password_hash: Mapped[str | None] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(default=False)
+    is_auditor: Mapped[bool] = mapped_column(default=False)
     is_active: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime]
+    # When the tour of the menus opened; None: the user is new.
+    tour_seen_at: Mapped[datetime | None]
+    # The last request in the browser, to a few minutes.
+    last_seen_at: Mapped[datetime | None]
+    # The second step of the sign-in (``auth.TwoStep``); None: off.
+    two_step: Mapped[dict[str, Any] | None] = mapped_column(SealedJson)
 
 
 class SessionRow(Base):
@@ -117,6 +156,10 @@ class SessionRow(Base):
     csrf_token: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime]
     expires_at: Mapped[datetime] = mapped_column(index=True)
+    # When the user last typed the password in this session.
+    confirmed_at: Mapped[datetime | None]
+    # The browser and the system, e.g. "Chrome, Windows".
+    device: Mapped[str] = mapped_column(String(64), default="", server_default="")
 
 
 class ApiKeyRow(Base):
@@ -154,6 +197,7 @@ class TeamRow(Base):
     rollback_needs_gate: Mapped[bool] = mapped_column(
         default=False, server_default=false()
     )
+    archived_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
 
 
@@ -171,6 +215,28 @@ class MembershipRow(Base):
         ForeignKey("teams.id", ondelete="CASCADE"), index=True
     )
     role: Mapped[str] = mapped_column(String(20))
+
+
+class PasswordLinkRow(Base):
+    """A link with which one user sets the own password. Only the hash of
+    the token is stored. The old password works until the link is used."""
+
+    __tablename__ = "password_links"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime]
+    expires_at: Mapped[datetime]
+    used_at: Mapped[datetime | None]
+    cancelled_at: Mapped[datetime | None]
+    # When the user said that they saw the change.
+    seen_at: Mapped[datetime | None]
 
 
 class InviteRow(Base):
@@ -264,6 +330,7 @@ class AgentRow(Base):
     on_call: Mapped[str] = mapped_column(String(200), default="")
     # GateSettings: the dataset version and the tightened thresholds.
     gate_settings: Mapped[dict[str, Any] | None]
+    archived_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
 
 
@@ -275,6 +342,14 @@ class AgentVersionRow(Base):
     __table_args__ = (
         UniqueConstraint("agent_id", "number"),
         UniqueConstraint("agent_id", "content_hash"),
+        # One live version for each agent.
+        Index(
+            "uq_agent_versions_live",
+            "agent_id",
+            unique=True,
+            postgresql_where=text("stage = 'production'"),
+            sqlite_where=text("stage = 'production'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -285,6 +360,8 @@ class AgentVersionRow(Base):
     content_hash: Mapped[str] = mapped_column(String(64))
     spec: Mapped[dict[str, Any]]
     stage: Mapped[str] = mapped_column(String(20), index=True)
+    # A name for people; not part of the content hash.
+    label: Mapped[str] = mapped_column(String(100), default="")
     created_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -342,12 +419,15 @@ class AssetRow(Base):
     created_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
+    archived_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
     # The official version of a golden set (dataset), marked by a project
     # lead; None: no version is official.
     official_version_id: Mapped[int | None] = mapped_column(
         ForeignKey("asset_versions.id", ondelete="SET NULL", use_alter=True)
     )
+    # What each field of a dataset may hold; None: nobody said it yet.
+    field_rules: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
 
 
 class AssetVersionRow(Base):
@@ -398,6 +478,8 @@ class TraceImportRow(Base):
     created_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
+    # Set: deleted by a user. The row stays and can come back.
+    archived_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
 
 
@@ -419,7 +501,7 @@ class CandidateRow(Base):
         ForeignKey("projects.id", ondelete="CASCADE"), index=True
     )
     trace_id: Mapped[str] = mapped_column(String(255))
-    fields: Mapped[dict[str, Any]]
+    fields: Mapped[dict[str, Any]] = mapped_column(SealedJson)
     status: Mapped[str] = mapped_column(String(20), index=True)
     content_hash: Mapped[str] = mapped_column(String(64))
     # The dataset version that the row went into when it was accepted.
@@ -442,6 +524,7 @@ class PromptRow(Base):
     )
     name: Mapped[str] = mapped_column(String(100))
     description: Mapped[str] = mapped_column(Text, default="")
+    archived_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
 
 
@@ -484,6 +567,7 @@ class WorkflowRow(Base):
     created_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
+    archived_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
 
 
@@ -524,17 +608,18 @@ class AuditRow(Base):
     )
     action: Mapped[str] = mapped_column(String(64), index=True)
     target: Mapped[str] = mapped_column(String(200))
-    reason: Mapped[str] = mapped_column(Text, default="")
+    reason: Mapped[str] = mapped_column(SealedText, default="")
     # The project of the change; None for platform and team changes.
     project_id: Mapped[int | None] = mapped_column(
         ForeignKey("projects.id", ondelete="SET NULL"), index=True
     )
-    detail: Mapped[dict[str, Any]]
+    detail: Mapped[dict[str, Any]] = mapped_column(SealedJson)
 
 
 class NoteRow(Base):
     """G8: a plain note on an agent, a version, a gate run or a dataset
-    version of a project. No threads, no notifications."""
+    version of a project. A note can ask for an answer: it stays open in the
+    inbox of the owner until somebody solves it."""
 
     __tablename__ = "notes"
 
@@ -549,8 +634,36 @@ class NoteRow(Base):
     author_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
-    body: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(SealedText)
+    # Set: deleted by a user. The row stays for the records.
+    deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
+    needs_answer: Mapped[bool] = mapped_column(default=False, server_default=false())
+    solved_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    solved_at: Mapped[datetime | None]
+    # When the author changed the text; None: never.
+    edited_at: Mapped[datetime | None]
+    # The first note of the talk; None: this one is the first.
+    answers_id: Mapped[int | None] = mapped_column(
+        ForeignKey("notes.id", ondelete="CASCADE"), index=True
+    )
+
+
+class NoteMentionRow(Base):
+    """A person that a note names with ``@username``."""
+
+    __tablename__ = "note_mentions"
+
+    note_id: Mapped[int] = mapped_column(
+        ForeignKey("notes.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    # None: still in the inbox of this person.
+    seen_at: Mapped[datetime | None]
 
 
 class ProviderProjectRow(Base):
@@ -589,6 +702,141 @@ class ProviderPriceRow(Base):
     provider: Mapped[str] = mapped_column(String(64), primary_key=True)
     input_per_million: Mapped[float] = mapped_column(Float, default=0.0)
     output_per_million: Mapped[float] = mapped_column(Float, default=0.0)
+    updated_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime]
+
+
+class AppSettingRow(Base):
+    """A setting of the installation that an admin changed in the app. No
+    row: the value of the environment."""
+
+    __tablename__ = "app_settings"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict[str, Any]]
+    updated_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime]
+
+
+class OutboundHostRow(Base):
+    """An address outside Evenbeam, and what the admin decided about it."""
+
+    __tablename__ = "outbound_hosts"
+
+    host: Mapped[str] = mapped_column(String(300), primary_key=True)
+    # asked, allowed or refused
+    state: Mapped[str] = mapped_column(String(20))
+    purpose: Mapped[str] = mapped_column(String(100))
+    asked_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    asked_at: Mapped[datetime]
+    decided_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class CheckServiceRow(Base):
+    """A web service of a project that checks answers. The address and the
+    signing key are encrypted."""
+
+    __tablename__ = "check_services"
+    __table_args__ = (UniqueConstraint("project_id", "name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(64))
+    host: Mapped[str] = mapped_column(String(300))
+    url: Mapped[str] = mapped_column(Text)
+    secret: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    # Set: deleted by a user. The row stays and can come back.
+    archived_at: Mapped[datetime | None]
+    created_at: Mapped[datetime]
+
+
+class OwnSuiteRow(Base):
+    """A gate that a project made itself. The draft can change; a published
+    version cannot."""
+
+    __tablename__ = "own_suites"
+    __table_args__ = (UniqueConstraint("project_id", "name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(64))
+    # The suite that the draft started from, e.g. "extraction@1".
+    base: Mapped[str] = mapped_column(String(200))
+    draft: Mapped[dict[str, Any]]
+    # draft, proposed or published (no change since the last version)
+    state: Mapped[str] = mapped_column(String(20))
+    created_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    changed_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    # Set: deleted by a user. The row stays and can come back.
+    archived_at: Mapped[datetime | None]
+    changed_at: Mapped[datetime]
+
+
+class OwnSuiteVersionRow(Base):
+    """A published gate. It does not change any more."""
+
+    __tablename__ = "own_suite_versions"
+    __table_args__ = (UniqueConstraint("suite_id", "number"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    suite_id: Mapped[int] = mapped_column(
+        ForeignKey("own_suites.id", ondelete="CASCADE"), index=True
+    )
+    number: Mapped[int]
+    content: Mapped[dict[str, Any]]
+    published_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    published_at: Mapped[datetime]
+
+
+class MessageChannelRow(Base):
+    """Where the messages of a team go, or of one project that has its own
+    choice. The address is encrypted: it lets anybody write there."""
+
+    __tablename__ = "message_channels"
+    __table_args__ = (
+        CheckConstraint("(team_id IS NULL) <> (project_id IS NULL)", name="one_place"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    team_id: Mapped[int | None] = mapped_column(
+        ForeignKey("teams.id", ondelete="CASCADE"), unique=True
+    )
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), unique=True
+    )
+    # team (a project follows its team), own or inbox (no message leaves)
+    way: Mapped[str] = mapped_column(String(20))
+    host: Mapped[str] = mapped_column(String(300), default="")
+    url: Mapped[str | None] = mapped_column(Text)
+    # A person must act: a live version fails, something waits for approval.
+    on_action: Mapped[bool] = mapped_column(default=True)
+    # One message each morning, also when all is good.
+    morning: Mapped[bool] = mapped_column(default=False)
+    # A project with its own address tells the team's address too.
+    also_team: Mapped[bool] = mapped_column(default=False)
+    last_sent_at: Mapped[datetime | None]
+    last_error: Mapped[str] = mapped_column(Text, default="")
     updated_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -659,3 +907,104 @@ class ProjectUsageRow(Base):
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     requests: Mapped[int] = mapped_column(Integer, default=0)
     tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class UserQuotaRow(Base):
+    """The daily tokens of one person. No row: what everybody has."""
+
+    __tablename__ = "user_quotas"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    tokens_per_day: Mapped[int]
+    updated_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime]
+
+
+class UserUsageRow(Base):
+    """Model requests and tokens of one person on one day (UTC), all
+    projects together."""
+
+    __tablename__ = "user_usage"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+    tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class TokenHoldRow(Base):
+    """Room that a model call keeps until its answer is there."""
+
+    __tablename__ = "token_holds"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # "": nobody named the model.
+    model: Mapped[str] = mapped_column(String(200), default="")
+    requests: Mapped[int]
+    tokens: Mapped[int]
+    at: Mapped[datetime]
+
+
+class ModelUsageRow(Base):
+    """Model requests and tokens of one model in one hour (UTC)."""
+
+    __tablename__ = "model_usage"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    hour: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    model: Mapped[str] = mapped_column(String(200), primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    # 0: nobody, for example a nightly check. A key has no empty part, so
+    # this is no foreign key; an erased user keeps the number only.
+    user_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+    tokens: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ModelLimitRow(Base):
+    """The daily tokens of one model. No row or None: no limit."""
+
+    __tablename__ = "model_limits"
+
+    model: Mapped[str] = mapped_column(String(200), primary_key=True)
+    tokens_per_person: Mapped[int | None]
+    tokens_for_all: Mapped[int | None]
+    # A trial goes on with this model; None: it waits for the next day.
+    instead: Mapped[str | None] = mapped_column(String(200))
+    # Username -> tokens a day, in place of ``tokens_per_person``.
+    people: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+    # Project slug -> tokens a day of that project.
+    projects: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+    updated_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime]
+
+
+class LiveCallRow(Base):
+    """One question to the live address of an agent: when, how long, and
+    whether it got an answer. No text and no user."""
+
+    __tablename__ = "live_calls"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agent_version_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_versions.id", ondelete="CASCADE"), index=True
+    )
+    at: Mapped[datetime] = mapped_column(index=True)
+    latency_s: Mapped[float] = mapped_column(Float)
+    answered: Mapped[bool]

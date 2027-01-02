@@ -202,7 +202,7 @@ class TestJsonlAndFileRules:
 
         monkeypatch.setattr(TraceFile, "MAX_BYTES", 10)
 
-        with pytest.raises(InvalidInputError, match="the limit is 10"):
+        with pytest.raises(InvalidInputError, match="The limit is 10"):
             TraceReaders.read(TraceFormat.JSONL, b'{"input": "hello world"}')
 
 

@@ -20,6 +20,8 @@ from evenbeam.db.tables import (
 from evenbeam.engine import Workflow, WorkflowFile
 from evenbeam.errors import ConflictError, NotFoundError
 from evenbeam.projects import ProjectScope
+from evenbeam.prompt_library import PromptLibrary
+from evenbeam.save_order import SaveOrder
 
 from .models import (
     WorkflowCreate,
@@ -49,7 +51,9 @@ class WorkflowStore:
             rows = await session.execute(
                 select(WorkflowRow, ProjectRow.slug)
                 .join(ProjectRow, ProjectRow.id == WorkflowRow.project_id)
-                .where(WorkflowRow.project_id.in_(ids))
+                .where(
+                    WorkflowRow.project_id.in_(ids), WorkflowRow.archived_at.is_(None)
+                )
                 .order_by(WorkflowRow.name)
             )
             return [
@@ -137,6 +141,12 @@ class WorkflowStore:
         content_hash = self.content_hash(body.workflow)
         async with self._database.session() as session, session.begin():
             workflow, _ = await self._open(session, principal, workflow_id, write=True)
+            # Two people who save at the same moment get two numbers.
+            await session.execute(
+                select(WorkflowRow.id)
+                .where(WorkflowRow.id == workflow_id)
+                .with_for_update()
+            )
             existing = await session.scalar(
                 select(WorkflowVersionRow).where(
                     WorkflowVersionRow.workflow_id == workflow.id,
@@ -158,6 +168,22 @@ class WorkflowStore:
             record = await self._version_record(session, row)
             return WorkflowVersionCreated(created=True, **record.model_dump())
 
+    async def _check_kind(
+        self, session: AsyncSession, workflow: WorkflowRow, latest: int, new: Workflow
+    ) -> None:
+        """The flow of an agent and a test workflow are never two versions of
+        one workflow, also when the user gives them the same name."""
+        if not latest:
+            return
+        row = await self._version(session, workflow.id, latest)
+        if self._is_flow(WorkflowFile.loads(row.yaml)) != self._is_flow(new):
+            kind = "a test workflow" if self._is_flow(new) else "an agent flow"
+            raise ConflictError(f"'{workflow.name}' is the name of {kind}")
+
+    @staticmethod
+    def _is_flow(workflow: Workflow) -> bool:
+        return [node.type for node in workflow.nodes] == ["agent_flow"]
+
     @staticmethod
     def content_hash(workflow: Workflow) -> str:
         text = json.dumps(workflow.model_dump(mode="json"), sort_keys=True)
@@ -178,6 +204,8 @@ class WorkflowStore:
             )
             or 0
         ) + 1
+        SaveOrder.check(number - 1, body.known_version)
+        await self._check_kind(session, workflow, number - 1, body.workflow)
         row = WorkflowVersionRow(
             workflow_id=workflow.id,
             number=number,
@@ -190,6 +218,16 @@ class WorkflowStore:
         )
         session.add(row)
         await session.flush()
+        library = PromptLibrary(session, workflow.project_id, principal.user_id)
+        for node in body.workflow.nodes:
+            if node.type == "prompt_template":
+                # A saved draft can have empty settings.
+                await library.keep(
+                    *(
+                        str(node.config.get(key) or "")
+                        for key in ("name", "system", "template", "version")
+                    )
+                )
         return row
 
     async def _record(
@@ -275,4 +313,6 @@ class WorkflowStore:
             )
         except NotFoundError:
             raise NotFoundError(f"workflow {workflow_id} does not exist") from None
+        if write:
+            self._scope.check_open(f"workflow '{workflow.name}'", workflow.archived_at)
         return workflow, slug

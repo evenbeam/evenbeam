@@ -9,13 +9,16 @@ Run: python scripts/build_suite_data.py
 
 import json
 import random
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 
 class SuiteDataBuilder:
     SEED = 20261204
-    ITEMS = 40
+    # A gate needs 59 different questions for the 95th percentile of the time.
+    ITEMS = 60
     TARGET = Path(__file__).resolve().parent.parent / "datasets" / "suites"
 
     TICKETS: ClassVar[dict[str, list[str]]] = {
@@ -33,11 +36,17 @@ class SuiteDataBuilder:
             "I cannot reset my password, the email never arrives.",
             "Please change the email address on my account.",
             "My account is locked after too many sign-in attempts.",
+            "How do I close my account and delete my data?",
+            "I want to add a second user to my account.",
+            "The sign-in code goes to my old phone number.",
         ],
         "technical": [
             "The mobile app crashes when I open my order history.",
             "The checkout page shows error 500 for order {order}.",
             "The export to CSV button does nothing in Firefox.",
+            "The search page stays empty for order {order}.",
+            "The dark theme makes the text of the menu unreadable.",
+            "The app does not open after the last update.",
         ],
     }
     URGENT: ClassVar[list[str]] = [
@@ -66,6 +75,7 @@ class SuiteDataBuilder:
 
     def __init__(self) -> None:
         self._random = random.Random(self.SEED)
+        self._used: set = set()
 
     def build(self) -> None:
         self.TARGET.mkdir(parents=True, exist_ok=True)
@@ -79,13 +89,16 @@ class SuiteDataBuilder:
         categories = sorted(self.TICKETS)
         for index in range(self.ITEMS):
             category = categories[index % len(categories)]
-            template = self._random.choice(self.TICKETS[category])
-            order = f"A-{self._random.randint(10000, 99999)}"
-            text = template.format(order=order) + self._random.choice(self.URGENT)
+            text = self._new(partial(self._ticket, category))
             items.append(
                 {"id": f"ticket-{index:03d}", "text": text, "category": category}
             )
         return items
+
+    def _ticket(self, category: str) -> str:
+        template = self._random.choice(self.TICKETS[category])
+        order = f"A-{self._random.randint(10000, 99999)}"
+        return template.format(order=order) + self._random.choice(self.URGENT)
 
     def rag(self) -> list[dict]:
         """A short context with one fact and a question about it."""
@@ -116,8 +129,7 @@ class SuiteDataBuilder:
         """Refund questions with a yes/no answer from a fixed policy."""
         items = []
         for index in range(self.ITEMS):
-            day = self._random.randint(1, 30)
-            calls = self._random.choice([50, 120, 300, 480, 520, 900, 1500])
+            day, calls = self._new(self._usage)
             eligible = day <= 14 and calls <= 500
             items.append(
                 {
@@ -130,6 +142,18 @@ class SuiteDataBuilder:
                 }
             )
         return items
+
+    def _usage(self) -> tuple[int, int]:
+        """The day of the cancellation and the calls until then."""
+        calls = [50, 120, 300, 480, 520, 900, 1500]
+        return self._random.randint(1, 30), self._random.choice(calls)
+
+    def _new(self, make: Callable[[], Any]) -> Any:
+        """A value that no earlier item has: a gate counts a copy only once."""
+        while (value := make()) in self._used:
+            pass
+        self._used.add(value)
+        return value
 
     def _write(self, name: str, items: list[dict]) -> None:
         lines = [json.dumps(item, ensure_ascii=False) for item in items]

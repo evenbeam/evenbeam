@@ -30,7 +30,7 @@ class RecordPath:
         ):
             return
         raise InvalidInputError(
-            f"unknown path '{path}'; use one of {', '.join(cls.NAMED)}, "
+            f"unknown path '{path}'. Use one of {', '.join(cls.NAMED)}, "
             "metadata.<key> or source.<key>"
         )
 

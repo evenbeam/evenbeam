@@ -1,8 +1,10 @@
 """Datasets and corpora of a project, with immutable versions."""
 
+import json
 from datetime import UTC, datetime
-from typing import ClassVar
+from typing import Any, ClassVar, TypeVar
 
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,10 +26,21 @@ from evenbeam.errors import (
     UnsafeFileError,
 )
 from evenbeam.gates import SuiteStore
+from evenbeam.json_depth import JsonDepth
 from evenbeam.projects import ProjectScope
+from evenbeam.save_order import SaveOrder
 from evenbeam.uploads.audit import RejectedUploads
 
 from .checks import UploadRules
+from .field_models import (
+    DatasetFields,
+    FieldRule,
+    FieldRules,
+    NumberedRow,
+    RowRepair,
+    RowRepairs,
+)
+from .fields import FieldCheck, FieldGuess
 from .models import (
     AppendRows,
     AssetDetail,
@@ -41,7 +54,10 @@ from .models import (
     OfficialMark,
     RowsVersion,
 )
+from .refs import AssetRefs
 from .storage import UploadStorage
+
+Form = TypeVar("Form", bound=BaseModel)
 
 
 class AssetService:
@@ -85,31 +101,84 @@ class AssetService:
             query = (
                 select(AssetRow, ProjectRow.slug)
                 .join(ProjectRow, ProjectRow.id == AssetRow.project_id)
-                .where(AssetRow.project_id.in_(ids))
+                .where(AssetRow.project_id.in_(ids), AssetRow.archived_at.is_(None))
             )
             if kind is not None:
                 query = query.where(AssetRow.kind == kind.value)
             rows = await session.execute(query.order_by(AssetRow.kind, AssetRow.name))
+            used = await self._used_by(session)
             return [
-                await self._record(session, asset, project)
+                await self._record(session, asset, project, used)
                 for asset, project in rows.tuples()
             ]
 
     async def get(self, principal: Principal, asset_id: int) -> AssetDetail:
         async with self._database.session() as session:
             asset, project = await self._open(session, principal, asset_id)
-            record = await self._record(session, asset, project)
+            used = await self._used_by(session)
+            record = await self._record(session, asset, project, used)
             versions = await session.scalars(
                 select(AssetVersionRow)
                 .where(AssetVersionRow.asset_id == asset.id)
                 .order_by(AssetVersionRow.number.desc())
             )
-            used = await self._used_by(session)
             history = [
                 await self._version_record(session, row, used.get(row.id, []))
                 for row in versions
             ]
             return AssetDetail(**record.model_dump(), history=history)
+
+    async def check(
+        self,
+        principal: Principal,
+        kind: AssetKind,
+        filename: str,
+        content: bytes,
+        suite: str | None = None,
+        project_slug: str | None = None,
+        fields: list[str] | None = None,
+    ) -> CheckedFile:
+        """The checks of an upload, before the user gives it a name. Nothing
+        is stored."""
+        return await self._checked(
+            principal,
+            kind,
+            f"{kind.value}:{filename}",
+            filename,
+            content,
+            suite,
+            project_slug,
+            fields,
+        )
+
+    async def _checked(
+        self,
+        principal: Principal,
+        kind: AssetKind,
+        target: str,
+        filename: str,
+        content: bytes,
+        suite: str | None,
+        project_slug: str | None,
+        fields: list[str] | None,
+    ) -> CheckedFile:
+        """The right comes first: nobody else makes the server read a file.
+        An unsafe file leaves a line in the audit log."""
+        async with self._database.session() as session:
+            await self._scope.require(session, principal, project_slug, "asset.write")
+        try:
+            return self._rules.check(
+                kind, filename, content, fields or self._required(suite)
+            )
+        except UnsafeFileError as error:
+            async with self._database.session() as session, session.begin():
+                project = await self._scope.require(
+                    session, principal, project_slug, "asset.write"
+                )
+                RejectedUploads.record(
+                    session, principal, project.id, target, filename, content, error
+                )
+            raise
 
     async def create(
         self,
@@ -121,24 +190,30 @@ class AssetService:
         content: bytes,
         suite: str | None = None,
         project_slug: str | None = None,
+        fields: list[str] | None = None,
+        rules: str | None = None,
+        repairs: str | None = None,
     ) -> AssetDetail:
-        try:
-            checked = self._rules.check(kind, filename, content, self._required(suite))
-        except UnsafeFileError as error:
-            async with self._database.session() as session, session.begin():
-                project = await self._scope.require(
-                    session, principal, project_slug, "asset.write"
-                )
-                RejectedUploads.record(
-                    session,
-                    principal,
-                    project.id,
-                    f"{kind.value}:{name}",
-                    filename,
-                    content,
-                    error,
-                )
-            raise
+        """``rules`` and ``repairs`` are JSON: what the user said about the
+        fields of a new dataset, and the rows that they changed."""
+        said = self._form(FieldRules, rules)
+        changed = self._form(RowRepairs, repairs)
+        if kind is not AssetKind.DATASET and (said or changed):
+            raise InvalidInputError("only a dataset has fields")
+        checked = await self._checked(
+            principal,
+            kind,
+            f"{kind.value}:{name}",
+            filename,
+            content,
+            suite,
+            project_slug,
+            fields,
+        )
+        if changed and changed.repairs:
+            checked = self._repaired(checked, changed.repairs)
+        if said:
+            FieldCheck(said.rules).require(self._rules.parse_jsonl(checked.content))
         async with self._database.session() as session, session.begin():
             project = await self._scope.require(
                 session, principal, project_slug, "asset.write"
@@ -148,6 +223,11 @@ class AssetService:
                 kind=kind.value,
                 name=name,
                 description=description,
+                field_rules=(
+                    [rule.model_dump(mode="json") for rule in said.rules]
+                    if said
+                    else None
+                ),
                 created_by=principal.user_id,
                 created_at=datetime.now(UTC),
             )
@@ -176,12 +256,15 @@ class AssetService:
         content: bytes,
         note: str = "",
         suite: str | None = None,
+        fields: list[str] | None = None,
     ) -> AssetVersionCreated:
         async with self._database.session() as session:
             asset, _ = await self._open(session, principal, asset_id, write=True)
-            kind = AssetKind(asset.kind)
+            kind, rules = AssetKind(asset.kind), self._field_rules(asset)
         try:
-            checked = self._rules.check(kind, filename, content, self._required(suite))
+            checked = self._rules.check(
+                kind, filename, content, fields or self._required(suite)
+            )
         except UnsafeFileError as error:
             async with self._database.session() as session, session.begin():
                 RejectedUploads.record(
@@ -194,6 +277,8 @@ class AssetService:
                     error,
                 )
             raise
+        if rules:
+            FieldCheck(rules).require(self._rules.parse_jsonl(checked.content))
         return await self._new_version(principal, asset_id, checked, note)
 
     async def add_rows(
@@ -204,8 +289,12 @@ class AssetService:
             asset, _ = await self._open(session, principal, asset_id, write=True)
             if asset.kind != AssetKind.DATASET.value:
                 raise InvalidInputError("only a dataset has rows")
+            rules = self._field_rules(asset)
         checked = self._rules.check_rows(body.rows, self._required(body.suite))
-        return await self._new_version(principal, asset_id, checked, body.note)
+        FieldCheck(rules).require(body.rows)
+        return await self._new_version(
+            principal, asset_id, checked, body.note, body.known_version
+        )
 
     async def append_rows(
         self, principal: Principal, asset_id: int, body: AppendRows
@@ -229,8 +318,59 @@ class AssetService:
         )
         # Row numbers in an error count the new rows only.
         self._rules.check_rows(body.rows, list(latest.fields))
+        FieldCheck(self._field_rules(asset)).require(body.rows)
         checked = self._rules.check_rows(existing + body.rows)
         return await self._new_version(principal, asset_id, checked, body.note)
+
+    # ------------------------------------------------------------- fields
+
+    async def fields(
+        self, principal: Principal, asset_id: int, tried: FieldRules | None = None
+    ) -> DatasetFields:
+        """The rules of a dataset and how the newest rows fit them.
+        ``tried``: other rules, before somebody saves them."""
+        async with self._database.session() as session:
+            asset, _ = await self._open(session, principal, asset_id)
+            rows = await self._newest_rows(session, asset)
+        saved = self._field_rules(asset)
+        rules = tried.rules if tried else saved or FieldGuess.of(rows)
+        return FieldCheck(rules).report(rows, saved=asset.field_rules is not None)
+
+    async def set_fields(
+        self, principal: Principal, asset_id: int, body: FieldRules
+    ) -> DatasetFields:
+        """Later rows must fit. Rows that do not fit now stay, and a gate does
+        not start on them. Audit: asset.fields."""
+        async with self._database.session() as session, session.begin():
+            asset, _ = await self._open(session, principal, asset_id, write=True)
+            rows = await self._newest_rows(session, asset)
+            asset.field_rules = [rule.model_dump(mode="json") for rule in body.rules]
+            AuditLog.add(
+                session,
+                principal.user_id,
+                "asset.fields",
+                f"{asset.kind}:{asset.name}",
+                detail={"fields": [rule.name for rule in body.rules]},
+                project_id=asset.project_id,
+            )
+        return FieldCheck(body.rules).report(rows)
+
+    async def _newest_rows(
+        self, session: AsyncSession, asset: AssetRow
+    ) -> list[dict[str, Any]]:
+        if asset.kind != AssetKind.DATASET.value:
+            raise InvalidInputError("only a dataset has fields")
+        sha = await session.scalar(
+            select(AssetVersionRow.sha256)
+            .where(AssetVersionRow.asset_id == asset.id)
+            .order_by(AssetVersionRow.number.desc())
+            .limit(1)
+        )
+        return self._rules.parse_jsonl(self._storage.read(sha, MediaType.JSONL))
+
+    @staticmethod
+    def _field_rules(asset: AssetRow) -> list[FieldRule]:
+        return [FieldRule.model_validate(rule) for rule in asset.field_rules or []]
 
     async def rows(
         self, principal: Principal, asset_id: int, number: int, offset: int, limit: int
@@ -249,6 +389,59 @@ class AssetService:
             rows=rows[offset : offset + limit],
         )
 
+    def read_fields(
+        self, checked: CheckedFile, rules: str | None
+    ) -> tuple[DatasetFields, list[NumberedRow]]:
+        """What the fields of a new file hold, and the rows that do not fit."""
+        rows = self._rules.parse_jsonl(checked.content)
+        sent = self._form(FieldRules, rules)
+        found = sent.rules if sent else FieldGuess.of(rows, new_file=True)
+        report = FieldCheck(found).report(rows, saved=False)
+        wrong = sorted({misfit.row for misfit in report.misfits})
+        return report, [NumberedRow(row=at, fields=rows[at - 1]) for at in wrong]
+
+    @staticmethod
+    def _form(model: type[Form], text: str | None) -> Form | None:
+        """A JSON part of a file upload."""
+        if text is None:
+            return None
+        try:
+            return model.model_validate(JsonDepth.loads(text))
+        except json.JSONDecodeError as error:
+            raise InvalidInputError(f"not valid JSON: {error.msg}") from None
+        except ValidationError as error:
+            first = error.errors()[0]
+            place = ".".join(str(part) for part in first["loc"])
+            raise InvalidInputError(f"{place}: {first['msg']}") from None
+
+    def _repaired(self, checked: CheckedFile, repairs: list[RowRepair]) -> CheckedFile:
+        """The rows of a file with the values that the user wrote."""
+        rows: list[dict[str, Any] | None] = list(
+            self._rules.parse_jsonl(checked.content)
+        )
+        for repair in repairs:
+            if repair.row > len(rows):
+                raise InvalidInputError(f"the file has no row {repair.row}")
+            old = rows[repair.row - 1]
+            rows[repair.row - 1] = (
+                None if repair.fields is None else {**(old or {}), **repair.fields}
+            )
+        return self._rules.check_rows([row for row in rows if row is not None])
+
+    def sample(self, checked: CheckedFile, count: int) -> list[dict[str, Any]]:
+        return self._rules.parse_jsonl(checked.content)[:count]
+
+    async def corpus(
+        self, principal: Principal, asset_id: int, number: int
+    ) -> tuple[int, str]:
+        """The project and the sha256 of one version of a document."""
+        async with self._database.session() as session:
+            asset, _ = await self._open(session, principal, asset_id)
+            version = await self._find_version(session, asset_id, number)
+        if asset.kind != AssetKind.CORPUS.value:
+            raise InvalidInputError("only a document has text")
+        return asset.project_id, version.sha256
+
     async def file(
         self, principal: Principal, asset_id: int, number: int
     ) -> tuple[bytes, str, str]:
@@ -265,10 +458,19 @@ class AssetService:
         )
 
     async def _new_version(
-        self, principal: Principal, asset_id: int, checked: CheckedFile, note: str
+        self,
+        principal: Principal,
+        asset_id: int,
+        checked: CheckedFile,
+        note: str,
+        known_version: int | None = None,
     ) -> AssetVersionCreated:
         async with self._database.session() as session, session.begin():
             asset, _ = await self._find(session, asset_id)
+            # Two people who save at the same moment get two numbers.
+            await session.execute(
+                select(AssetRow.id).where(AssetRow.id == asset_id).with_for_update()
+            )
             sha = self._storage.sha256(checked.content)
             existing = await session.scalar(
                 select(AssetVersionRow).where(
@@ -280,6 +482,7 @@ class AssetService:
                 record = await self._version_record(session, existing, [])
                 return AssetVersionCreated(created=False, **record.model_dump())
             row = await self._add_version(session, principal, asset, checked, note)
+            SaveOrder.check(row.number - 1, known_version)
             AuditLog.add(
                 session,
                 principal.user_id,
@@ -336,14 +539,20 @@ class AssetService:
         return fields
 
     async def _record(
-        self, session: AsyncSession, asset: AssetRow, project: str
+        self,
+        session: AsyncSession,
+        asset: AssetRow,
+        project: str,
+        used: dict[int, list[str]],
     ) -> AssetRecord:
-        latest = await session.scalar(
-            select(AssetVersionRow)
-            .where(AssetVersionRow.asset_id == asset.id)
-            .order_by(AssetVersionRow.number.desc())
-            .limit(1)
-        )
+        versions = (
+            await session.scalars(
+                select(AssetVersionRow)
+                .where(AssetVersionRow.asset_id == asset.id)
+                .order_by(AssetVersionRow.number.desc())
+            )
+        ).all()
+        latest = versions[0] if versions else None
         return AssetRecord(
             id=asset.id,
             project=project,
@@ -351,7 +560,12 @@ class AssetService:
             name=asset.name,
             description=asset.description,
             created_at=asset.created_at,
-            latest=await self._version_record(session, latest, []) if latest else None,
+            latest=(
+                await self._version_record(session, latest, used.get(latest.id, []))
+                if latest
+                else None
+            ),
+            used_by=sorted({name for row in versions for name in used.get(row.id, [])}),
             versions=latest.number if latest else 0,
             official=await self._official_number(session, asset),
         )
@@ -417,13 +631,18 @@ class AssetService:
         """Asset version id -> "project/agent" of the agents whose gates use
         it. A dataset is used only by agents of its own project."""
         rows = await session.execute(
-            select(ProjectRow.slug, AgentRow.slug, AgentRow.gate_settings)
+            select(
+                ProjectRow.slug, ProjectRow.id, AgentRow.slug, AgentRow.gate_settings
+            )
             .join(AgentRow, AgentRow.project_id == ProjectRow.id)
             .where(AgentRow.gate_settings.is_not(None))
         )
         used: dict[int, list[str]] = {}
-        for project, agent, settings in rows.tuples():
+        for project, project_id, agent, settings in rows.tuples():
             version_id = (settings or {}).get("dataset_version_id")
+            if name := (settings or {}).get("dataset"):
+                current = await AssetRefs.current(session, project_id, "dataset", name)
+                version_id = current.id if current else None
             if version_id is not None:
                 used.setdefault(version_id, []).append(f"{project}/{agent}")
         return used
@@ -450,6 +669,8 @@ class AssetService:
             )
         except NotFoundError:
             raise NotFoundError(f"asset {asset_id} does not exist") from None
+        if write or permission is not None:
+            self._scope.check_open(f"'{asset.name}'", asset.archived_at)
         return asset, slug
 
     @staticmethod

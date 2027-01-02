@@ -7,6 +7,7 @@ from .models import (
     PendingChange,
     RevalidationEntry,
     RevalidationOutcome,
+    VersionNights,
 )
 from .service import RevalidationService
 
@@ -17,4 +18,5 @@ __all__ = [
     "RevalidationEntry",
     "RevalidationOutcome",
     "RevalidationService",
+    "VersionNights",
 ]

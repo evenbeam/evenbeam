@@ -9,6 +9,7 @@ the model behind a provider name can change without notice.
 """
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -36,6 +37,7 @@ from evenbeam.gates import (
 )
 from evenbeam.projects import ProjectScope
 
+from .alarm import MissedCheckAlarm
 from .models import (
     NightReport,
     NightSummary,
@@ -43,6 +45,8 @@ from .models import (
     ProductionVersion,
     RevalidationEntry,
     RevalidationOutcome,
+    VersionNight,
+    VersionNights,
 )
 
 logger = logging.getLogger(__name__)
@@ -71,6 +75,10 @@ class RevalidationService:
         self._scope = ProjectScope(policy)
         self._gates = gates
         self._max_age = timedelta(days=max_age_days)
+        # The age that an admin set in the app; None: ``max_age_days``.
+        self.max_age: Callable[[], Awaitable[timedelta]] | None = None
+        # Told when the gate of a live version could not start.
+        self.alarm: MissedCheckAlarm | None = None
 
     # ------------------------------------------------------------- check
 
@@ -87,6 +95,8 @@ class RevalidationService:
             session.add(night)
             await session.flush()
             night_id = night.id
+        if self.max_age is not None:
+            self._max_age = await self.max_age()
         for version in await self._production():
             entry = await self._check_safely(version)
             async with self._database.session() as session, session.begin():
@@ -108,6 +118,10 @@ class RevalidationService:
             logger.info(
                 "nightly: %s %s (%s)", version.ref, entry.outcome.value, entry.reason
             )
+            if entry.outcome is RevalidationOutcome.ERROR and self.alarm is not None:
+                await self.alarm.not_checked(
+                    version.project_id, version.ref, entry.reason
+                )
         return await self._report(Principal.system(), night_id)
 
     async def _check_safely(self, version: ProductionVersion) -> RevalidationEntry:
@@ -300,6 +314,48 @@ class RevalidationService:
             ]
         summary = self._summary(night, username, [e.outcome.value for e in entries])
         return NightReport(**summary.model_dump(), entries=entries)
+
+    async def versions(
+        self, principal: Principal, limit: int = 14
+    ) -> list[VersionNights]:
+        """The production versions of the projects whose gates the user
+        reads, each with its last ``limit`` checks."""
+        found = []
+        async with self._database.session() as session:
+            readable = set(await self._readable(session, principal))
+            for version in await self._production():
+                if version.project_id not in readable:
+                    continue
+                rows = await session.execute(
+                    select(RevalidationRow, RevalidationNightRow, GateRunRow.verdict)
+                    .join(
+                        RevalidationNightRow,
+                        RevalidationNightRow.id == RevalidationRow.night_id,
+                    )
+                    .outerjoin(GateRunRow, GateRunRow.id == RevalidationRow.gate_run_id)
+                    .where(RevalidationRow.agent_version_id == version.version_id)
+                    .order_by(RevalidationNightRow.started_at.desc())
+                    .limit(limit)
+                )
+                nights = [
+                    VersionNight(
+                        night_id=night.id,
+                        started_at=night.started_at,
+                        outcome=RevalidationOutcome(entry.outcome),
+                        reason=entry.reason,
+                        gate_id=entry.gate_run_id,
+                        verdict=verdict,
+                    )
+                    for entry, night, verdict in rows.tuples()
+                ]
+                found.append(
+                    VersionNights(
+                        project=version.project,
+                        version=version.ref,
+                        nights=nights[::-1],
+                    )
+                )
+        return found
 
     @staticmethod
     def _summary(

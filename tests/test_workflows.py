@@ -1,6 +1,7 @@
 import asyncio
 import copy
 from datetime import UTC, datetime, timedelta
+from typing import ClassVar
 
 import pytest
 from engine_fakes import FakeCatalog
@@ -50,6 +51,21 @@ class TestWorkflowStore:
         assert version["workflow"]["nodes"][0]["id"] == "src"
         assert version["layout"] == {"src": {"x": 1, "y": 2}}
         assert "name: pipeline" in version["yaml"]
+
+    def test_the_prompts_of_a_workflow_are_in_the_prompt_store(self, studio):
+        client, _ = studio
+        workflow = copy.deepcopy(PIPELINE)
+        prompt = {"name": "answer", "version": "2", "template": "Q: {question}"}
+        for node, config in (("p", prompt), ("draft", {})):
+            workflow["nodes"].append(
+                {"id": node, "type": "prompt_template", "config": config}
+            )
+
+        Saved.create(client, workflow)
+
+        (saved,) = client.get("/api/v1/prompts").json()
+        assert (saved["name"], saved["latest"]["number"]) == ("answer", 2)
+        assert saved["latest"]["template"] == "Q: {question}"
 
     def test_an_edit_is_a_new_version_but_the_layout_alone_is_not(self, studio):
         client, _ = studio
@@ -143,7 +159,7 @@ class TestRunsOfSavedWorkflows:
         )
 
         assert response.status_code == 422
-        assert "save it first" in response.json()["error"]["message"]
+        assert "Save it first" in response.json()["error"]["message"]
 
     def test_compare_two_runs(self, studio):
         client, _ = studio
@@ -277,3 +293,40 @@ class TestRunComparer:
         comparison = RunComparer().compare(a, b)
 
         assert (comparison.only_a, comparison.only_b) == (["gate"], ["judge"])
+
+
+class TestWorkflowKinds:
+    FLOW: ClassVar[dict] = {
+        "name": "pipeline",
+        "nodes": [
+            {
+                "id": "agent",
+                "type": "agent_flow",
+                "config": {
+                    "flow": {
+                        "steps": [
+                            {
+                                "kind": "model",
+                                "name": "answer",
+                                "model": "m",
+                                "template": "{question}",
+                            }
+                        ]
+                    }
+                },
+            }
+        ],
+        "edges": [],
+    }
+
+    def test_an_agent_flow_is_not_a_version_of_a_test_workflow(self, studio):
+        client, _ = studio
+        saved = Saved.create(client)
+
+        refused = client.post(
+            f"{WORKFLOWS}/{saved['id']}/versions", json={"workflow": self.FLOW}
+        )
+
+        assert refused.status_code == 409
+        assert "is the name of a test workflow" in refused.text
+        assert client.get(f"{WORKFLOWS}/{saved['id']}").json()["latest"]["number"] == 1

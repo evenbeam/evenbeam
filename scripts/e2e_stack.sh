@@ -20,6 +20,7 @@ echo $! >"$workdir/gateway.pid"
 
 export GATEWAY_URL="http://127.0.0.1:${gateway_port}"
 export STUDIO_DATABASE_URL="sqlite+aiosqlite:///${workdir}/studio.db"
+export STUDIO_UPLOADS_DIR="${workdir}/uploads"
 (
   cd "$here"
   STUDIO_ADMIN_USERNAME=admin STUDIO_ADMIN_PASSWORD="$admin_password" \
@@ -57,6 +58,21 @@ curl -fsS -b "$jar" -H "X-CSRF-Token: $csrf" -H 'content-type: application/json'
   -X PUT -d '{"role":"lead"}' "$studio/api/v1/teams/support/members/admin" >/dev/null
 post /api/v1/teams/support/agents '{"slug":"faq-bot","type":"rag"}' >/dev/null
 post /api/v1/teams/support/agents '{"slug":"refund-bot","type":"chat"}' >/dev/null
+
+# A gate asks the agent's own questions: upload a set and choose it.
+own_questions() {
+  agent="$1"
+  suite="$2"
+  version="$(curl -fsS -b "$jar" -H "X-CSRF-Token: $csrf" \
+    -F kind=dataset -F "name=$suite-questions" \
+    -F "file=@$here/datasets/suites/$suite.jsonl" "$studio/api/v1/assets?project=support" | jq -r '.latest.id')"
+  curl -fsS -b "$jar" -H "X-CSRF-Token: $csrf" -H 'content-type: application/json' \
+    -X PUT -d "{\"suite\":\"$suite\",\"dataset_version_id\":$version}" \
+    "$studio/api/v1/agents/$agent/gate-settings?project=support" >/dev/null
+}
+own_questions faq-bot rag
+own_questions refund-bot chat
+
 key="$(post /api/v1/me/api-keys '{"name":"e2e","expires_in_days":1}' | jq -r .key)"
 
 

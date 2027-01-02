@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import string
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +10,7 @@ from pydantic import Field, model_validator
 from evenbeam.assets.models import MediaType
 from evenbeam.assets.storage import UploadStorage
 from evenbeam.engine import Node, NodeConfig, NodeSpec, Port, PortType, RunContext
+from evenbeam.prompt_text import PromptText
 
 from .payloads import Dataset, DatasetItem, ModelRef, PromptTemplate
 
@@ -26,6 +26,13 @@ class DatasetLoaderConfig(NodeConfig):
     expected_field: str | None = None
     # Fields given to the prompt template. Empty: every other field.
     fields: list[str] = Field(default_factory=list)
+    # The other fields of a record come too, when it has them, so a prompt can
+    # use a field that the test suite does not know.
+    extra_fields: bool = False
+    # A gate asks each question once: a copy is no new evidence.
+    distinct: bool = False
+    # Every item must have an expected output that is not empty.
+    needs_expected: bool = False
 
     @model_validator(mode="after")
     def _check_source(self) -> "DatasetLoaderConfig":
@@ -49,13 +56,12 @@ class DatasetLoaderNode(Node):
     config: DatasetLoaderConfig
 
     async def run(self, inputs: dict[str, Any], context: RunContext) -> dict[str, Any]:
-        path = (
-            self._upload(self.config.sha256)
-            if self.config.sha256
-            else self._resolve(self.config.path)
-        )
+        path = self.file()
         records = self._read(path)
         items = [self._item(index, record) for index, record in enumerate(records)]
+        self._check(items)
+        if self.config.distinct:
+            items = self.distinct(items, self.config.fields)
         canonical = json.dumps(
             [item.model_dump() for item in items], sort_keys=True, ensure_ascii=False
         )
@@ -67,6 +73,34 @@ class DatasetLoaderNode(Node):
                 items=items,
             )
         }
+
+    def _check(self, items: list[DatasetItem]) -> None:
+        seen: set[str] = set()
+        for item in items:
+            if item.id in seen:
+                raise ValueError(
+                    f"two items have the id '{item.id}'. Give each item its own id"
+                )
+            seen.add(item.id)
+            if self.config.needs_expected and not (item.expected or "").strip():
+                raise ValueError(f"item '{item.id}' has no expected output")
+
+    @staticmethod
+    def distinct(items: list[DatasetItem], fields: list[str]) -> list[DatasetItem]:
+        """The items without the copies of an earlier one. ``fields`` make the
+        question; empty: all fields do."""
+        found: dict[str, DatasetItem] = {}
+        for item in items:
+            asked = {name: item.fields[name] for name in fields or item.fields}
+            content = json.dumps([asked, item.expected], sort_keys=True, default=str)
+            found.setdefault(content, item)
+        return list(found.values())
+
+    def file(self) -> Path:
+        """The file that the node reads."""
+        if self.config.sha256:
+            return self._upload(self.config.sha256)
+        return self._resolve(self.config.path)
 
     def _resolve(self, relative: str) -> Path:
         root = Path(self.resources.get("datasets_dir", "datasets")).resolve()
@@ -106,6 +140,8 @@ class DatasetLoaderNode(Node):
         missing = [name for name in names if name not in record]
         if missing:
             raise ValueError(f"item {index}: fields {missing} are missing")
+        if config.extra_fields:
+            names = [*names, *(k for k in record if k not in excluded | set(names))]
         expected = record.get(config.expected_field) if config.expected_field else None
         return DatasetItem(
             id=str(record.get(config.id_field, index)),
@@ -150,13 +186,8 @@ class PromptTemplateConfig(NodeConfig):
     name: str
     version: str = "1"
     system: str = ""
-    # Python format fields name dataset fields, e.g. "Q: {question}".
+    # {question} takes the dataset field "question".
     template: str
-
-    @model_validator(mode="after")
-    def _check_template(self) -> "PromptTemplateConfig":
-        PromptTemplateNode.variables(self.template)
-        return self
 
 
 class PromptTemplateNode(Node):
@@ -180,24 +211,6 @@ class PromptTemplateNode(Node):
                 version=self.config.version,
                 system=self.config.system,
                 template=self.config.template,
-                variables=self.variables(self.config.template),
+                variables=PromptText(self.config.template).fields(),
             )
         }
-
-    @staticmethod
-    def variables(template: str) -> list[str]:
-        """Field names in the template, in order, without repeats.
-
-        Raises ValueError for a malformed template or a field with an
-        index, attribute or format spec ("{0}", "{a.b}", "{x:>3}"): only
-        plain field names are allowed.
-        """
-        names: list[str] = []
-        for _, field, spec, conversion in string.Formatter().parse(template):
-            if field is None:
-                continue
-            if not field.isidentifier() or spec or conversion:
-                raise ValueError(f"template field '{{{field}}}' is not a plain name")
-            if field not in names:
-                names.append(field)
-        return names

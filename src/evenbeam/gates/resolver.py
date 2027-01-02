@@ -3,6 +3,8 @@
 from typing import Any, Protocol
 
 from evenbeam.agents import VersionSpec
+from evenbeam.assets.documents import FlowDocuments
+from evenbeam.flow import ModelStep
 
 from .models import ResolvedInputs, ResolvedModel, Suite
 from .suites import SuiteStore
@@ -30,22 +32,26 @@ class InputResolver:
         candidate: VersionSpec,
         baseline: VersionSpec | None,
         suite: Suite,
-        corpus_sha256: str | None = None,
+        documents: dict[str, str] | None = None,
     ) -> ResolvedInputs:
-        """``corpus_sha256``: the version that a named corpus means now;
-        else the sha256 of the spec."""
+        """``documents``: corpus name -> sha256, as the version searches them
+        now."""
         providers, tags = await self._lookup()
+        # The judge of the gate, else the one that the version names.
+        judge = suite.judge.model if suite.judge else candidate.judge
         return ResolvedInputs(
             candidate=self._model(candidate.model, providers, tags),
             baseline=self._model(baseline.model, providers, tags) if baseline else None,
-            judge=(
-                self._model(candidate.judge, providers, tags)
-                if candidate.judge
-                else None
-            ),
+            judge=self._model(judge, providers, tags) if judge else None,
             dataset_sha256=self._suites.dataset_sha256(suite),
-            corpus_sha256=corpus_sha256 or candidate.corpus_ref,
+            corpus_sha256=FlowDocuments.fingerprint(documents or {}),
+            documents=documents or {},
             prompt_ref=candidate.prompt_ref,
+            steps=[
+                self._model(step.model, providers, tags)
+                for step in candidate.steps or []
+                if isinstance(step, ModelStep)
+            ],
         )
 
     async def _lookup(self) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
@@ -65,11 +71,13 @@ class InputResolver:
         name: str, providers: dict[str, str], tags: dict[str, dict[str, Any]]
     ) -> ResolvedModel:
         entry = tags.get(name) or tags.get(f"{name}:latest") or {}
-        upstream = entry.get("model") or name
+        # None: the gateway did not say. The name itself would hide that an
+        # alias moved to another model.
+        upstream = entry.get("model")
         details = entry.get("details") or {}
         provider = providers.get(name) or details.get("provider")
         # An alias of an Ollama model: the digest is on the upstream entry.
-        weights = entry if entry.get("digest") else tags.get(upstream) or {}
+        weights = entry if entry.get("digest") else tags.get(upstream or "") or {}
         return ResolvedModel(
             name=name,
             provider=provider or None,

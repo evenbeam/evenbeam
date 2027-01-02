@@ -39,11 +39,11 @@ class TestPromptStore:
         detail = gates.users["viewer"].get(f"{PROMPTS}/{prompt['id']}").json()
         assert [v["number"] for v in detail["history"]] == [2, 1]
 
-    def test_a_bad_template_is_refused(self, gates):
-        response = self.create(gates.admin, template="Ticket: {0}")
-
-        assert response.status_code == 422
-        assert "not valid" in response.json()["error"]["message"]
+    def test_the_rules_of_a_code_reviewer_have_no_field(self, gates):
+        """The store takes them; an agent that asks refuses them later."""
+        rules = self.create(gates.admin, template="Flag every use of eval.")
+        assert rules.status_code == 201
+        assert self.create(gates.admin, template="").status_code == 422
 
     def test_used_by_lists_versions_with_the_same_text(self, gates):
         prompt = self.create(gates.admin).json()
@@ -52,6 +52,38 @@ class TestPromptStore:
         detail = gates.admin.get(f"{PROMPTS}/{prompt['id']}").json()
 
         assert detail["history"][0]["used_by"] == ["support/triage@v1"]
+
+    def test_a_prompt_of_a_version_form_is_in_the_store_with_its_result(self, gates):
+        """Nobody has to remember in which agent a good prompt was."""
+        gates.gate(gates.version("good"))
+
+        (prompt,) = gates.users["viewer"].get(PROMPTS).json()
+
+        assert (prompt["name"], prompt["latest"]["number"]) == ("triage", 1)
+        assert prompt["uses"] == [
+            {"ref": "support/triage@v1", "stage": "dev", "verdict": "PASS"}
+        ]
+
+        # The same text in a second version adds no prompt version.
+        gates.version("bad")
+        (prompt,) = gates.admin.get(PROMPTS).json()
+        assert prompt["versions"] == 1
+        assert [use["ref"] for use in prompt["uses"]] == [
+            "support/triage@v2",
+            "support/triage@v1",
+        ]
+
+    def test_a_prompt_in_use_comes_back_from_the_archive(self, gates):
+        prompt = self.create(gates.admin, template="Old: {text}").json()
+        gates.admin.put(
+            "/api/v1/archive",
+            json={"kind": "prompt", "key": str(prompt["id"]), "archived": True},
+        )
+
+        gates.version("good")
+
+        (prompt,) = gates.admin.get(PROMPTS).json()
+        assert prompt["latest"]["number"] == 2
 
     def test_viewer_cannot_write(self, gates):
         assert self.create(gates.users["viewer"]).status_code == 403

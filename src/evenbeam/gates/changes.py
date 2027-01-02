@@ -32,6 +32,13 @@ class InputChanges:
         )
         for role in roles:
             cls._models(changes, role, getattr(before, role), getattr(after, role))
+        for index in range(max(len(before.steps), len(after.steps))):
+            cls._models(
+                changes,
+                f"step{index + 1}",
+                cls._at(before.steps, index),
+                cls._at(after.steps, index),
+            )
         for name in ("dataset_sha256", "corpus_sha256", "prompt_ref"):
             old, new = getattr(before, name), getattr(after, name)
             if old != new:
@@ -43,6 +50,10 @@ class InputChanges:
                     )
                 )
         return changes
+
+    @staticmethod
+    def _at(models: list[ResolvedModel], index: int) -> ResolvedModel | None:
+        return models[index] if index < len(models) else None
 
     @classmethod
     def _models(
@@ -72,8 +83,8 @@ class InputChanges:
 
     @staticmethod
     def describe(changes: list[InputChange]) -> str:
-        """One line for a report: ``candidate.digest a1b2 → c3d4; …``."""
-        return "; ".join(
+        """One line for a report: ``candidate.digest a1b2 → c3d4, …``."""
+        return ", ".join(
             f"{change.field} {(change.before or '-')[:12]} → {(change.after or '-')[:12]}"
             for change in changes
         )

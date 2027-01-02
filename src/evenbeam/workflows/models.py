@@ -16,6 +16,8 @@ class WorkflowSave(BaseModel):
     # are saved with the version but are not part of its hash.
     layout: dict[str, Any] = Field(default_factory=dict)
     note: str = Field(default="", max_length=2000)
+    # The newest version that the editor knew; None: do not compare.
+    known_version: int | None = Field(default=None, ge=0)
 
 
 class WorkflowCreate(WorkflowSave):

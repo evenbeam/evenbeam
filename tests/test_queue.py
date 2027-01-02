@@ -56,6 +56,17 @@ class TestChoice:
         queued = QueueRows.of(("a1", 1))
         assert self.queue(max_running=2).next(queued, {2: 2}) is None
 
+    def test_the_last_place_is_never_for_a_gate(self):
+        gate, short = QueueRows.of(("gate", 1), ("try", 1))
+        gate.is_gate = True
+        queue = self.queue(max_running=2)
+        assert queue.next([gate, short], {2: 1}, {2: 1}).run_id == "try"
+
+    def test_the_gates_of_a_project_do_not_hold_its_tries(self):
+        queued = QueueRows.of(("try", 1))
+        queue = self.queue(max_running=8, max_per_project=1)
+        assert queue.next(queued, {1: 1}, {1: 1}).run_id == "try"
+
     def test_a_project_at_its_limit_waits(self):
         queued = QueueRows.of(("a1", 1), ("a2", 1))
         assert self.queue(max_per_project=1).next(queued, {1: 1}) is None

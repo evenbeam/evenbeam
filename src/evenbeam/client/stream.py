@@ -30,6 +30,7 @@ class ChatStreamReader:
         self._usage: dict[str, Any] = {}
         self._timing: dict[str, Any] = {}
         self._failed = False
+        self._cut = False
 
     def feed(self, line: str) -> None:
         if not line.startswith(self.DATA_PREFIX):
@@ -41,6 +42,8 @@ class ChatStreamReader:
         for choice in chunk.get("choices") or []:
             if choice.get("finish_reason") == "error":
                 self._failed = True
+            if choice.get("finish_reason") == "length":
+                self._cut = True
             content = (choice.get("delta") or {}).get("content")
             if content:
                 if self._first_token_s is None:
@@ -60,6 +63,8 @@ class ChatStreamReader:
             output="".join(self._parts),
             latency_s=float(upstream) if upstream is not None else elapsed_s,
             ttft_s=float(first) if first is not None else self._first_token_s,
+            load_s=float(self._timing.get("load_s") or 0.0),
             prompt_tokens=self._usage.get("prompt_tokens"),
             completion_tokens=self._usage.get("completion_tokens"),
+            cut=self._cut,
         )

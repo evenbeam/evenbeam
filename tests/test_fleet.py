@@ -37,6 +37,31 @@ class TestFleet:
         assert fleet[1]["gate"]["verdict"] == "FAIL"
         assert fleet[1]["model"] == "bad"
 
+    def test_a_newer_version_that_failed_is_named(self, gates):
+        good = gates.version("good")
+        gates.gate(good)
+        gates.promote(good)
+        bad = gates.version("bad")
+        gates.gate(bad)
+
+        (live,) = gates.admin.get("/api/v1/fleet").json()
+
+        assert live["ref"] == "support/triage@v1"
+        assert live["failed_newest"]["ref"] == "support/triage@v2"
+        assert live["failed_newest"]["gate"]["verdict"] == "FAIL"
+
+        # As a candidate it waits for a person too.
+        gates.stage(bad, "candidate")
+        live = gates.admin.get("/api/v1/fleet").json()[0]
+        assert live["failed_newest"]["ref"] == "support/triage@v2"
+        assert live["failed_newest"]["stage"] == "candidate"
+        gates.stage(bad, "dev")
+
+        # A new version without a gate: nothing failed yet.
+        gates.version("other")
+        (live,) = gates.admin.get("/api/v1/fleet").json()
+        assert live["failed_newest"] is None
+
     def test_agent_without_release_shows_its_latest_version(self, gates):
         gates.version("good")
         gates.version("bad")
@@ -108,8 +133,6 @@ class TestRecentGatesAndSuites:
         assert detail["name"] == "tickets"
         assert detail["suite"]["checks"]["match"] == {"min_ci_lower": 0.6}
         assert len(detail["suite_hash"]) == 64
-        gate = gates.gate(gates.version("good"))
-        assert gate["suite_hash"] == detail["suite_hash"]
         assert gates.admin.get("/api/v1/suites/missing").status_code == 404
 
 

@@ -56,6 +56,8 @@ class AssetRecord(BaseModel):
     name: str
     description: str
     created_at: datetime
+    # "project/agent" of the agents whose gates read any version of it.
+    used_by: list[str] = Field(default_factory=list)
     latest: AssetVersionRecord | None
     versions: int
     # The number of the official version of a golden set; None: none.
@@ -101,6 +103,8 @@ class RowsVersion(BaseModel):
     note: str = Field(default="", max_length=2000)
     # Rows must have the fields of this suite, when it is set.
     suite: str | None = None
+    # The newest version that the editor knew; None: do not compare.
+    known_version: int | None = Field(default=None, ge=0)
 
 
 class DatasetSource(StrEnum):
@@ -132,12 +136,7 @@ class AgentDatasets(BaseModel):
     agent: str
     project: str
     suite: str
+    # With fewer rows a gate ends with NOT_ENOUGH_DATA.
+    min_rows: int
+    # Empty, or none is current: the agent has no questions of its own.
     versions: list[AgentDatasetUse]
-
-
-class AgentDatasetCreate(BaseModel):
-    """A new golden set of an agent: a copy of its suite's dataset, then
-    the dataset of its gates."""
-
-    name: str = Field(pattern=ASSET_NAME)
-    description: str = Field(default="", max_length=2000)

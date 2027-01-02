@@ -1,9 +1,16 @@
 """Team invite links: ``/api/v1/teams/{team}/invites`` for leads and
-``/api/v1/invites/{token}`` for the person who signs up."""
+``/api/v1/invites`` for the person who signs up."""
 
 from fastapi import APIRouter, Request, Response
 
-from evenbeam.auth import AccessPolicy, Authenticator, AuthService, MeResponse
+from evenbeam.auth import (
+    AccessPolicy,
+    Authenticator,
+    AuthService,
+    Device,
+    LinkToken,
+    MeResponse,
+)
 from evenbeam.invites import (
     InviteAccept,
     InviteCreate,
@@ -37,8 +44,8 @@ class InviteRoutes:
             ),
             ("/teams/{team}/invites", self.create, "POST", InviteCreated, 201),
             ("/teams/{team}/invites/{prefix}", self.revoke, "DELETE", None, 204),
-            ("/invites/{token}", self.preview, "GET", InvitePreview, 200),
-            ("/invites/{token}/accept", self.accept, "POST", MeResponse, 201),
+            ("/invites/preview", self.preview, "POST", InvitePreview, 200),
+            ("/invites/accept", self.accept, "POST", MeResponse, 201),
         ]
         for path, endpoint, method, model, status in routes:
             self.router.add_api_route(
@@ -64,15 +71,20 @@ class InviteRoutes:
     async def revoke(self, team: str, prefix: str, request: Request) -> None:
         await self._invites.revoke(await self._auth.principal(request), team, prefix)
 
-    async def preview(self, token: str) -> InvitePreview:
-        return await self._invites.preview(token)
+    async def preview(self, body: LinkToken) -> InvitePreview:
+        return await self._invites.preview(body.token)
 
     async def accept(
-        self, token: str, body: InviteAccept, request: Request, response: Response
+        self, body: InviteAccept, request: Request, response: Response
     ) -> MeResponse:
         """Sign up with the link, then sign in: the response sets the cookies."""
         address = self._auth.address(request)
-        await self._invites.accept(token, body, address)
-        grant = await self._auth_service.login(body.username, body.password, address)
+        await self._invites.accept(body.token, body, address)
+        grant = await self._auth_service.login(
+            body.username,
+            body.password,
+            address,
+            device=Device.of(request.headers.get("user-agent")),
+        )
         self._auth.set_cookies(response, grant)
         return self._policy.describe(grant.principal)

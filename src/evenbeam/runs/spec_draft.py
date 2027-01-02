@@ -3,7 +3,9 @@
 from typing import Any, ClassVar
 
 from evenbeam.engine import Workflow, WorkflowNode
+from evenbeam.flow import AgentFlow
 
+from .flow_nodes import FlowNodes
 from .models import RunRecord, VersionSpecDraft
 
 
@@ -18,6 +20,11 @@ class VersionSpecDrafter:
 
     def draft(self, run: RunRecord) -> VersionSpecDraft:
         workflow = run.workflow
+        flow = self._flow(workflow)
+        if flow is not None:
+            return VersionSpecDraft(
+                run_id=run.id, spec=self._of_flow(flow), missing=[], choices={}
+            )
         spec: dict[str, Any] = {}
         missing: list[str] = []
         choices: dict[str, list[Any]] = {}
@@ -62,6 +69,31 @@ class VersionSpecDrafter:
         return VersionSpecDraft(
             run_id=run.id, spec=spec, missing=missing, choices=choices
         )
+
+    @classmethod
+    def _flow(cls, workflow: Workflow) -> AgentFlow | None:
+        node = cls._node(workflow, FlowNodes.TYPE)
+        return AgentFlow.model_validate(node.config["flow"]) if node else None
+
+    @staticmethod
+    def _of_flow(flow: AgentFlow) -> dict[str, Any]:
+        *before, answer = flow.steps
+        spec: dict[str, Any] = {
+            "model": answer.model,
+            "prompt": {
+                "name": answer.name,
+                "version": "1",
+                "system": answer.system,
+                "template": answer.template,
+            },
+            "params": {
+                "temperature": answer.temperature,
+                "max_tokens": answer.max_tokens,
+            },
+        }
+        if before:
+            spec["steps"] = [step.model_dump(mode="json") for step in before]
+        return spec
 
     @staticmethod
     def _node(workflow: Workflow, node_type: str) -> WorkflowNode | None:

@@ -14,10 +14,14 @@ class AccessPolicy:
     DEFAULT_FILE = Path(__file__).parent / "roles.yaml"
 
     def __init__(
-        self, role_permissions: dict[str, frozenset[str]], admin_only: frozenset[str]
+        self,
+        role_permissions: dict[str, frozenset[str]],
+        admin_only: frozenset[str],
+        auditor: frozenset[str] = frozenset(),
     ) -> None:
         self._roles = role_permissions
         self.admin_only = admin_only
+        self.auditor = auditor
 
     @classmethod
     def load(cls, path: Path | None = None) -> "AccessPolicy":
@@ -26,7 +30,11 @@ class AccessPolicy:
         resolved: dict[str, frozenset[str]] = {}
         for name in roles:
             resolved[name] = cls._resolve(roles, name, ())
-        return cls(resolved, frozenset(data.get("admin_only", [])))
+        return cls(
+            resolved,
+            frozenset(data.get("admin_only", [])),
+            frozenset(data.get("auditor", [])),
+        )
 
     @classmethod
     def _resolve(
@@ -49,6 +57,8 @@ class AccessPolicy:
         """``team`` None: the permission in at least one team."""
         if principal.is_admin:
             return True
+        if self.audits(principal, permission):
+            return True
         if permission in self.admin_only:
             return False
         if principal.key_project is not None and permission != "team.read":
@@ -61,6 +71,15 @@ class AccessPolicy:
             )
         role = principal.roles.get(team)
         return role is not None and permission in self.permissions(role)
+
+    def audits(self, principal: Principal, permission: str) -> bool:
+        """An auditor reads the whole company. A project key stays in its
+        project, also the key of an auditor."""
+        return (
+            principal.is_auditor
+            and principal.key_project is None
+            and permission in self.auditor
+        )
 
     def require(
         self, principal: Principal, permission: str, team: str | None = None
@@ -81,10 +100,25 @@ class AccessPolicy:
                 team: sorted(self.permissions(role))
                 for team, role in principal.roles.items()
             },
-            admin_permissions=sorted(self.admin_only) if principal.is_admin else [],
+            is_auditor=principal.is_auditor,
+            admin_permissions=(
+                sorted(self.admin_only)
+                if principal.is_admin
+                else (
+                    sorted(self.auditor & self.admin_only)
+                    if principal.is_auditor
+                    else []
+                )
+            ),
             project_roles=principal.project_roles,
             project_permissions={
                 project: sorted(self.permissions(role))
                 for project, role in principal.project_roles.items()
             },
+            personal_project=principal.personal_project,
+            own_projects=principal.own_projects,
+            admins=principal.admins,
+            tour_seen=principal.tour_seen,
+            two_step=principal.two_step,
+            two_step_needed=principal.two_step_needed,
         )

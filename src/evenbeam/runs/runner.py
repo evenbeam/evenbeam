@@ -3,8 +3,10 @@
 import asyncio
 import contextlib
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
+from evenbeam.client.lab_space import LabSpace
+from evenbeam.client.spending import Spender, Spending, TokenMeter
 from evenbeam.engine import (
     FanOutObserver,
     NodeCatalog,
@@ -14,6 +16,7 @@ from evenbeam.engine import (
     WorkflowExecutor,
 )
 
+from .answers import AnswerStore
 from .events import BrokerObserver, RunEventBroker
 from .finisher import RunFinisher
 from .recorder import RunRecorder
@@ -27,6 +30,8 @@ class RunRunner:
     HEARTBEAT_S = 30.0
     # The executor looks this often if a person stopped the run.
     STOP_CHECK_S = 2.0
+    # A run that stops its worker each time must not do it for ever.
+    MOST_LOST = 2
 
     def __init__(
         self, catalog: NodeCatalog, store: RunStore, broker: RunEventBroker
@@ -38,6 +43,8 @@ class RunRunner:
         # subscribers hear of it.
         self._observer = FanOutObserver([RunRecorder(store), BrokerObserver(broker)])
         self._finishers: list[RunFinisher] = []
+        # None: nothing counts the model calls (tests, dev).
+        self.meter: TokenMeter | None = None
 
     def add_finisher(self, finisher: RunFinisher) -> None:
         self._finishers.append(finisher)
@@ -48,28 +55,34 @@ class RunRunner:
         ``run_finished`` goes out last, after the result and the finishers
         (such as the gate verdict) are in the database.
         """
+        launch = await self._store.take(run_id)
+        if launch is None:
+            logger.info("run %s does not wait for an executor", run_id)
+            return RunStatus.STOPPED
         status = RunStatus.FAILED
         result = None
         owned = True
-        heartbeat = asyncio.create_task(self._heartbeat(run_id))
+        heartbeat = asyncio.create_task(self._heartbeat(run_id, launch))
         work = asyncio.create_task(self._execute(run_id))
-        watch = asyncio.create_task(self._watch(run_id, work))
+        watch = asyncio.create_task(self._watch(run_id, launch, work))
         try:
             result = await work
-            owned = await self._store.save_result(result)
+            owned = await self._store.save_result(result, launch)
             status = result.status
         except asyncio.CancelledError:
-            if work.cancelled() and not await self._store.is_running(run_id):
-                # ``stop`` wrote the end of the run and called the finishers.
+            if work.cancelled() and not await self._store.is_running(run_id, launch):
+                # ``pause`` holds the run, or ``stop`` wrote the end of the run and called the finishers.
                 owned = False
                 return RunStatus.STOPPED
             work.cancel()
-            await self._store.mark_failed(run_id, "cancelled: the executor stopped")
+            await self._store.mark_failed(
+                run_id, "cancelled: the executor stopped", launch
+            )
             raise
         except Exception as error:
             logger.exception("run %s stopped", run_id)
             owned = await self._store.mark_failed(
-                run_id, f"{type(error).__name__}: {error}"
+                run_id, f"{type(error).__name__}: {error}", launch
             )
         finally:
             for task in (heartbeat, watch):
@@ -79,7 +92,9 @@ class RunRunner:
             if owned:
                 await self.finish(run_id, result, status)
             else:
-                logger.warning("run %s was stopped or closed before its end", run_id)
+                logger.warning(
+                    "run %s was paused, stopped or closed before its end", run_id
+                )
         return status
 
     async def stop(self, run_id: str, message: str) -> bool:
@@ -90,18 +105,38 @@ class RunRunner:
         await self.finish(run_id, None, RunStatus.STOPPED)
         return True
 
+    async def pause(self, run_id: str) -> bool:
+        """Hold a queued or running run. Its executor cancels the model call
+        that is open; the answers so far stay. False: it does not run."""
+        if not await self._store.mark_paused(run_id):
+            return False
+        await self._broker.publish(
+            RunEvent(run_id=run_id, kind="run_paused", status=RunStatus.PAUSED.value)
+        )
+        return True
+
     async def _execute(self, run_id: str) -> RunResult:
         record = await self._store.get(run_id)
-        executor = WorkflowExecutor(self._catalog, self._observer)
+        async with self._store.database.session() as session:
+            project = await self._store.project_of(session, run_id)
+            started_by = await self._store.started_by(session, run_id)
+        LabSpace.enter(project.id, LabSpace.run(run_id))
+        if self.meter is not None:
+            spender = Spender(project_id=project.id, user_id=started_by)
+            Spending.enter(spender, self.meter)
+        answers = AnswerStore(self._store.database)
+        executor = WorkflowExecutor(self._catalog, self._observer, answers)
         return await executor.execute(
             record.workflow, run_id=run_id, params=record.params
         )
 
-    async def _watch(self, run_id: str, work: asyncio.Task[RunResult]) -> None:
-        """Cancel the work when the run is no longer running."""
+    async def _watch(
+        self, run_id: str, launch: datetime, work: asyncio.Task[RunResult]
+    ) -> None:
+        """Cancel the work when the run no longer runs in this launch."""
         while not work.done():
             try:
-                if not await self._store.is_running(run_id):
+                if not await self._store.is_running(run_id, launch):
                     work.cancel()
                     return
             except Exception:
@@ -113,10 +148,18 @@ class RunRunner:
         return await self._close(await self._store.unfinished(), message)
 
     async def reap(self, silent_for: timedelta, waiting_for: timedelta) -> int:
-        """Close runs whose worker is gone (Celery): no heartbeat for
-        ``silent_for``, or never started in ``waiting_for``."""
-        run_ids = await self._store.stale(silent_for, waiting_for)
-        return await self._close(run_ids, "worker lost: no heartbeat")
+        """Runs whose worker is gone (Celery): no heartbeat for
+        ``silent_for``, or never started in ``waiting_for``. They wait for
+        another worker, and close only when that does not help."""
+        lost = []
+        for run_id in await self._store.stale(silent_for, waiting_for):
+            if await self._store.mark_lost(run_id, self.MOST_LOST):
+                logger.warning("run %s lost its worker and waits again", run_id)
+            else:
+                lost.append(run_id)
+        return await self._close(
+            lost, "the worker stopped during this run, again and again"
+        )
 
     async def _close(self, run_ids: list[str], message: str) -> int:
         closed = 0
@@ -126,10 +169,10 @@ class RunRunner:
                 closed += 1
         return closed
 
-    async def _heartbeat(self, run_id: str) -> None:
+    async def _heartbeat(self, run_id: str, launch: datetime) -> None:
         while True:
             try:
-                await self._store.beat(run_id)
+                await self._store.beat(run_id, launch)
             except Exception:
                 logger.warning("heartbeat of run %s failed", run_id, exc_info=True)
             await asyncio.sleep(self.HEARTBEAT_S)
