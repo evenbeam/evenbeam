@@ -11,8 +11,6 @@ _Formerly LLMOps Studio._
 
 This repository is the control plane: projects, teams, an agent registry with immutable versions, and release gates that block a bad agent version before production.
 
-> This README uses ASD-STE100 Simplified Technical English.
-
 ![Studio: the steps of an agent, with one tried question](docs/workflow-studio.png "Agent flow in the Studio")
 
 | Fleet | Agent | Gate run |
@@ -20,11 +18,12 @@ This repository is the control plane: projects, teams, an agent registry with im
 | [![Fleet: the agents of a project and their last gate](docs/screenshots/fleet.png)](docs/screenshots/fleet.png) | [![Agent: the release flow and the versions](docs/screenshots/agent.png)](docs/screenshots/agent.png) | [![Gate run: each check with its 95% interval](docs/screenshots/gate-run.png)](docs/screenshots/gate-run.png) |
 | The agents of a project, their stage and their last gate. | The release flow of one agent and its immutable versions. | Each check with its 95% interval and the threshold. |
 
-Try the UI with sample data in the [demo of evenbeam-ui](https://github.com/evenbeam/evenbeam-ui#demo-on-github-pages).
+Try it with sample data in the [demo](https://evenbeam.github.io/evenbeam-ui/): it runs in your browser and needs no sign-in. The app has a manual with nine examples, from an empty project to a live agent.
 
 ## Contents
 
 - [Highlights](#highlights)
+- [Security](#security)
 - [Role in Evenbeam](#role-in-evenbeam)
 - [Quick start](#quick-start)
 - [Sign-in and access](#sign-in-and-access)
@@ -44,6 +43,7 @@ Try the UI with sample data in the [demo of evenbeam-ui](https://github.com/even
 - [Tests](#tests)
 - [Known limitations](#known-limitations)
 - [License](#license)
+- [Trademarks](#trademarks)
 
 ## Highlights
 
@@ -60,7 +60,26 @@ Try the UI with sample data in the [demo of evenbeam-ui](https://github.com/even
 | CI | The `evenbeam gate` CLI and a composite GitHub Action. Exit code 0 passes, 1 blocks, 2 is an error. |
 | Execution | Runs execute in the API process (development) or in Celery workers on Valkey (platform). A queue starts the runs within a limit for the stack and a limit for each project. A reaper closes runs whose worker stopped. |
 | Nightly check | Each night the production versions are checked again. A gate runs only when an input changed (model digest, suite, dataset, corpus, prompt) or the last gate is old. The report tells why each gate ran. |
-| Quotas | An admin can set daily limits for each project and daily tokens for each person. Over a limit, no model request goes out. An estimate tells the tokens and the cost before the work starts. |
+| Live address | `POST /live/{project}/{agent}` answers with the live version. Your app keeps one address when the version changes. |
+| Steps | An agent can search documents or ask a second model before its answer. A gate tells which step broke. |
+| Dataset fields | A dataset knows what each field holds: text, one of a list, number, yes or no, date or JSON. A gate does not start on rows that do not fit. |
+| Quotas | An admin can set daily limits for each project, daily tokens for each person, and daily tokens of each model. Over a limit, no model request goes out. An estimate tells the tokens and the cost before the work starts. |
+
+## Security
+
+Evenbeam keeps prompts, datasets and answers on your machine, until an admin allows a remote provider. Version 1.1 had a security review of all ten repositories, and the automatic tests of it run on each pull request.
+
+| Area | What Evenbeam does |
+|---|---|
+| Who may do what | A test asks each route of the API as 11 kinds of users and keys. A new route that is not in the table fails the test. |
+| Sign-in | Two-step sign-in with an authenticator app and recovery codes, a limit for wrong passwords, a list of your sessions, and the password again before a sensitive action. |
+| Way out | By default no text leaves the machine. An admin opens each outside address. The labs and the databases have no way to the internet and no port on your computer. |
+| Uploads | Archives, programs and PDF files with active content are refused. A PDF is read in its own process with limits. |
+| Audit log | The database refuses a change of a new entry, also with SQL. |
+| Data | Backups are encrypted. Archived things, old runs and old log entries are deleted after a time that an admin sets. |
+| Supply chain | Dependencies are pinned. CodeQL, Trivy and gitleaks run in CI. |
+
+What we tested, and what not: [security-tests.md](https://github.com/evenbeam/evenbeam-platform/blob/main/docs/security-tests.md). No independent company tested Evenbeam. Tell us about a hole in private: [SECURITY.md](https://github.com/evenbeam/.github/blob/main/SECURITY.md).
 
 ## Role in Evenbeam
 
@@ -150,7 +169,7 @@ A project holds agents, datasets, corpora, prompts, workflows and runs. There ar
 |---|---|---|
 | Activity of a project | `GET /api/v1/projects/{slug}/activity?user=&kind=&before=&limit=` | Members of the project. The entries are from the audit log, newest first. `kind` is the first part of the action, for example `gate` or `version`. |
 | Official golden set | `PUT /api/v1/assets/{id}/official` (`version`, `reason`; `null` clears it) | Project lead (`dataset.mark_official`). Datasets only. |
-| Notes | `GET` and `POST /api/v1/notes?project=` on an agent, a version, a gate run or a dataset version | All members read. `reviewer` and up write. A note does not change. There are no threads and no notifications. |
+| Notes | `GET` and `POST /api/v1/notes?project=` on an agent, a version, a gate run or a dataset version | All members read. `reviewer` and up write. A note does not change. An answer stays below its note. `@username` puts the talk in the inbox of that person until they answer or have seen it. |
 | Provider access | `GET /api/v1/admin/provider-access`, `PUT /api/v1/admin/provider-access/{provider}` (`projects`; `null` opens it to all projects), `GET /api/v1/admin/provider-projects` (the names of all projects) | Platform admin. A run, a gate or a lab call of another project gets 403 and the audit entry `provider.denied`. `GET /api/v1/models?project=` shows only the models that the project can use. |
 | Lab calls | `/api/v1/labs/{lab}/{path}?project=` (`rag`, `prompt`, `schema`, `memory`, `review`) | `GET`: members of the project. Other methods: `engineer` and up (`lab.use`). The studio checks the provider of each model and refuses a corpus or dataset sha256 of another project. Then it sends the call to the lab. The studio does not keep a run record. |
 
@@ -374,7 +393,7 @@ studio-core stores three kinds of uploads: datasets (JSONL), corpora (PDF or tex
 
 A refused upload gets HTTP 422 with the code `unsafe_file`, and the audit log gets `upload.rejected` with the user, the project, the file name, its sha256 and the reason. The file is not stored.
 
-These checks do not open the file with a parser and do not scan for malware. A quarantine and a scanner without network access are planned after v1.0.0.
+These checks do not open the file with a parser and do not scan for malware. A PDF is then read in its own process, with a limit of time, memory and pages.
 
 **Prompt injection.** A dataset row, a corpus page or a trace can contain text that tells the model to do something else ("ignore the rules above"). The upload checks do not find such text. The model reads it as data in a run, in a gate and in a lab call. Use only corpora and golden sets from sources that you trust, and read the rows of a new dataset version before a gate uses it.
 
@@ -387,7 +406,8 @@ All paths start with `/api/v1`. `{agent}` is `/agents/{agent}?project=<project>`
 | `POST /auth/login`, `POST /auth/logout` | | Sign in, sign out. |
 | `GET /me` | signed in | The user, the teams and the permissions. |
 | `GET, POST /me/api-keys`, `DELETE /me/api-keys/{prefix}` | signed in | API keys of the user. |
-| `GET, POST /users`, `GET /audit` | admin | Users, audit log. The log has the filters `action`, `actor`, `since` and `until`. |
+| `GET, POST /users`, `GET /audit`, `POST /audit/search` | admin | Users, audit log. The log has the filters `action`, `actor`, `since` and `until`, and a search by area and text. |
+| `GET /me/sessions`, `DELETE /me/sessions/{id}`, `/me/two-step` | signed in | The browsers where you are signed in, the end of one of them, and the two-step sign-in. |
 | `PATCH /users/{username}`, `POST /users/{username}/password-link`, `POST /users/{username}/sign-out` | admin | Deactivate or activate a user; make a password link for a user; end the sessions of a user. |
 | `GET, POST /password-links/{token}` | the link | Read a password link; set the own password with it. |
 | `GET /me/password-links`, `POST /me/password-links/cancel` | signed in | The links that an admin made for you; stop the open one. |
@@ -488,7 +508,7 @@ alembic revision --autogenerate --rev-id 0004 -m "add column x"
 
 A lab node sends one request to a lab service and gives the JSON answer on its `lab_result` output. The studio does not import the labs. Each lab runs as its own service. The node config is the request body, thus the canvas makes the form from the config schema.
 
-The labs also run alone: the UI lab pages call them directly, without a workflow. A lab node is the same lab call as a step of a multi-step workflow.
+The labs also run alone: the lab pages of the UI call them through the studio, without a workflow. A lab node is the same lab call as a step of a multi-step workflow.
 
 | Node type | Lab | Request | Answer model |
 |---|---|---|---|
@@ -522,8 +542,8 @@ The tests use SQLite in memory or in `/dev/shm`, `fakeredis` for Valkey, fake la
 
 - An SSE client that connects late does not get the earlier events of a run. The first event is a snapshot of the run, thus the client has the current state.
 - A lab node calls its lab one time, with no retry.
-- The upload checks are light: no parser, no malware scan, and no prompt injection check (see [Upload checks](#upload-checks)).
-- The lab ports (8002 to 8006) stay open for development. A direct call to a lab does not go through the role and provider checks. Close these ports in production.
+- The upload checks are light: no malware scan and no prompt injection check (see [Upload checks](#upload-checks)).
+- A direct call to a lab does not go through the role and provider checks. In the platform stack the labs have no port on your computer; `docker-compose.dev-ports.yml` opens them for development only.
 
 ## License
 
