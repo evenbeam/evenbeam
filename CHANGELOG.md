@@ -4,6 +4,8 @@
 
 Version 1.0.1 has no release of its own: its changes are part of 1.1.0.
 
+**Version 1.1.0 fixes security problems that are also in 1.0.0. Update from it: see the README of evenbeam-platform.**
+
 ### Added
 - The browsers where a user is signed in (`GET /me/sessions`), and the end of one of them (`DELETE /me/sessions/{id}`).
 - `GET /runs` has the filter `status` and names the first figure of a run, its problem and who started it. `POST /audit/search` finds entries by area and text.
